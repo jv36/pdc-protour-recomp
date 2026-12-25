@@ -9,6 +9,9 @@
 /.tools/
 /.ref/
 
+# Per-machine CMake presets / IDE files
+/CMakeUserPresets.json
+
 # OS/editor noise
 Thumbs.db
 .DS_Store

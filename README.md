@@ -1,42 +1,36 @@
-# PDC World Championship Darts: Pro Tour — ReXGlue recompilation
+# PDC World Championship Darts: Pro Tour
 
-A native Windows x64 recompilation of **PDC World Championship Darts: Pro Tour**
-(Xbox 360, Europe, Title ID `4F4707D1`, Media ID `2A15DAC3`, v0.0.0.3, 2010-10-06 —
-Rebellion Developments / Redoubt, published by O-Games, Asura engine), built with the
+A native Windows x64 recompilation of **PDC World Championship Darts: Pro Tour** (Xbox 360,
+EU, Title ID `4F4707D1`, Media ID `2A15DAC3`) built with the
 [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) v0.15.0.
+
+The goal is, in the future, to have fully working online and mods, making the game updated to the current darts scene: the ultimate videogame darts experience!
 
 The game's PowerPC code is statically recompiled to C++ and linked against ReXGlue's
 Xbox 360 runtime (Xenia-derived kernel + Xenos GPU emulation). No emulator is involved at
 run time.
 
-**This repository contains no game data.** `assets/` is extracted from your own disc image
-and is ignored by git.
+**This repository contains no game data.** `assets/` is extracted from your own disc image.
 
 ![Gameplay, Release build](docs/screenshots/09-release-gameplay.png)
 
 ## Status
 
-Working end to end from a cold start with keyboard input (Release build):
+For now, fully working:
 
-- boot logos, legal notice, title screen (`Press A to Start`)
-- main menu → Exhibition → match setup (1 Player / 301 / 3 Legs / 3 Sets / Bolton, UK)
+- boot logos, legal notice, title screen
+- an Exhibition match
 - character select (P1 + P2, Auto Set works) → pre-match VS / control-assist dialog
 - match loading, tutorial card, stage MC intro, player walk-ons, arena shots
 - gameplay view (dartboard + player) renders and plays at ~50–60 fps (vsync)
+- also tested a career mode match and it saves and works
 
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.
 
 ## The lighting issue (and why it is fixed here)
 
-Your Xenia Canary observation — game runs, but lighting during gameplay is wrong — is the
-same bug that Xenia's tracker records for this title
-([xenia-project/game-compatibility#1980](https://github.com/xenia-project/game-compatibility/issues/1980):
-`gpu-drawing-corrupt`, `tech-engine-asura`): characters' faces and the arena crowd are
-rendered almost black while unlit surfaces (dartboard, backdrop, UI) look fine.
-
-**It is not a bug in the game code, and the recomp does not "fix the game" — it runs the
-same guest code against a more faithful GPU path.**
+On Xenia Canary, this game has a lighting issue: characters' faces and the arena crowd are rendered almost black while unlit surfaces (dartboard, backdrop, UI) look fine.
 
 The Asura engine is a deferred renderer that relies on the Xbox 360's 10 MB EDRAM being
 reinterpreted in different formats between passes. ReXGlue's Direct3D 12 driver has two
@@ -61,32 +55,6 @@ Before (RTV) / after (ROV), same scene and same build otherwise:
 | ![](docs/screenshots/04-walkon-before-rtv.png) | ![](docs/screenshots/05-walkon-after-rov.png) |
 | ![](docs/screenshots/06-gameplay-before-rtv.png) | ![](docs/screenshots/07-gameplay-after-rov.png) |
 
-### Prior art for this exact fix
-
-- Xenia Canary's compatibility tracker labels the whole Asura-engine family with
-  **`requires_render_target_rov_fsi`** ("Title is improved by using render target path ROV
-  (when using D3D12) or FSI (when using Vulkan)"):
-  - PDC World Championship Darts (2009), canary #1237 — *"`render_target_path_d3d12 = "rov"`
-    or `render_target_path_vulkan = "fsi"` to render the left side of the screen correctly
-    during gameplay."* — same engine, previous game in the series.
-  - Aliens vs Predator (2010), Sniper Elite V2, Sniper Elite 3, NeverDead (canary #484,
-    #861, #486) — all Asura titles.
-- Xenia Canary PR
-  [#1072](https://github.com/xenia-canary/xenia-canary/pull/1072) ("Fetch integer texture
-  scaling; gamma MSAA resolves") fixed excessive darkness / black screens in a long list
-  of titles (Crysis 2, Sleeping Dogs, Sniper Elite 3, Rogue Warrior, Enemy Front…). The
-  integer-fetch half is already in ReXGlue 0.15.0 (`texture_integer_scale_bits`).
-- ReXGlue-based ports hit the same class of bug: e.g. *IronBrigadeRecomp* documents that
-  the game only renders correctly with `render_target_path = "rov"` because its scene uses
-  the 7e3 HDR format; *Perfect Dark Zero Recomp*'s FAQ documents the same `rtv` vs `rov`
-  trade-off (accuracy vs speed).
-
-The screenshots above are raw `PrintWindow` captures of the running recomp
-(`docs/screenshots/`); the walk-on and gameplay views match the lighting of the official
-console screenshots of the game.
-
-Note: the wide arena shot (`02/03-arena-*.png`) is dark in the crowd on both paths — that
-particular shot is lit that way; the fix shows in the walk-on and gameplay cameras.
 
 ## The other fix: CRT setjmp / longjmp
 
@@ -124,38 +92,68 @@ call sites; the boot completes normally.
 
 ## Build
 
-Prereqs on this machine: LLVM/Clang 23 (`C:\Program Files\LLVM\bin`), CMake 4.4, Ninja,
-and the ReXGlue SDK **v0.15.0 win-amd64** package unpacked into
-`.tools/rexglue-sdk-0.15.0/win-amd64`. `CMakePresets.json` already points
-`CMAKE_PREFIX_PATH` at that folder, so a clean configure works without extra arguments.
+### Requirements
+
+- Windows 10/11 x64.
+- A C++ build environment with **Clang 22 or newer** (`clang++` on `PATH`), CMake 3.25+,
+  Ninja, the MSVC linker and a Windows 10/11 SDK (`fxc.exe` compiles the Direct3D 12
+  shaders). Tested here with Visual Studio 2022's MSVC toolchain + standalone LLVM 23.1.2,
+  CMake 4.4.3 and Ninja; [ReXGlue's Getting Started](https://docs.rexglue.com/getting-started/)
+  lists the same setup with Visual Studio 2026. From a plain PowerShell it can help to run
+  the commands in a "Developer PowerShell for VS", so `link.exe` and the Windows SDK are
+  found.
+- **ReXGlue SDK v0.15.0 (win-amd64)**: either unzip
+  `rexglue-sdk-0.15.0-win-amd64.zip` from the
+  [v0.15.0 release](https://github.com/rexglue/rexglue-sdk/releases/tag/v0.15.0), or build
+  and install the SDK from source (the install step registers it with CMake).
+- A Direct3D 12 GPU with rasterizer-ordered views: NVIDIA Maxwell 2 (GTX 950) or newer,
+  AMD Vega or newer, Intel Gen7.5+. ROV is what fixes the lighting; a GPU without it falls
+  back to RTV and renders the dark picture.
+- Your own copy of the **Xbox 360 EU release (Title ID `4F4707D1`, Media ID `2A15DAC3`,
+  v0.0.0.3)**. The `setjmp`/`longjmp` addresses and the generated code target this exact
+  XEX; other regions or title updates are untested.
+
+### Game files
+
+Put the extracted disc contents in `assets/` at the repository root, so that
+`assets/default.xex` sits next to `assets/Chars/`, `assets/Envs/`, … :
 
 ```powershell
-$env:PATH = "C:\Program Files\LLVM\bin;C:\Users\joaof\AppData\Local\Microsoft\WinGet\Packages\Ninja-build.Ninja_Microsoft.Winget.Source_8wekyb3d8bbwe;$env:PATH"
-cd C:\pdc-protour
-cmake --preset win-amd64
+extract-xiso.exe -x -d assets "<path to your iso>"
+```
+
+(Any Xbox 360 ISO extractor works; [extract-xiso](https://github.com/XboxDev/extract-xiso)
+is what was used here.)
+
+### Compile
+
+From the repository root, with `clang++`, `cmake` and `ninja` on `PATH`:
+
+```powershell
+cmake --preset win-amd64 -DCMAKE_PREFIX_PATH="C:/path/to/rexglue-sdk-0.15.0/win-amd64"
 cmake --build --preset win-amd64-release
 ```
 
-Recompiling the XEX (`rexglue codegen`) runs automatically as part of the build whenever
-the manifest, the XEX or `src/` changes. To run codegen by hand, put the SDK `bin` folder
-on `PATH` first.
+`-DCMAKE_PREFIX_PATH` points CMake at the unzipped SDK package; replace it with your path
+(forward slashes work). If you built and installed the SDK from source, CMake's user
+package registry already knows it and you can leave the argument out.
 
-The game files (`assets/`, including `default.xex`) come from your ISO:
-
-```powershell
-# one-time extraction with extract-xiso
-extract-xiso.exe -x -d C:\pdc-protour\assets "<your iso>"
-```
+The build runs `rexglue codegen` automatically whenever the manifest, the XEX or `src/`
+changes (187 generated source files, no validation errors) and links the program to
+`out/build/win-amd64/Release/pdc_protour.exe`. To run codegen by hand, put the SDK's `bin`
+folder on `PATH` first.
 
 ## Run
 
+From the repository root:
+
 ```powershell
-cd C:\pdc-protour
 .\out\build\win-amd64\Release\pdc_protour.exe --title.game_root=assets
 ```
 
-or just double-click / run `run.cmd`, which adds `--hid.mnk_mode=true` so the keyboard
-drives the pad.
+or just run/double-click `run.cmd`, which adds `--hid.mnk_mode=true` so the keyboard drives
+the pad (it works from any working directory). `--title.game_root` is resolved from the
+current directory when you start the exe by hand.
 
 Useful command-line options:
 
@@ -172,7 +170,7 @@ and the Debug CRT opens a modal assertion box, which hangs the process on exit. 
 compiles that assert out and the window closes cleanly (exit code 0 within a couple of
 seconds).
 
-### Default keyboard controls (`--hid.mnk_mode=true`)
+### Keyboard controls (`--hid.mnk_mode=true`, as set by `run.cmd`)
 
 | Pad | Key |
 |---|---|
@@ -223,19 +221,16 @@ Remaining messages on a clean boot; none prevent the game from running:
 ```
 pdc_protour_manifest.toml   ReXGlue manifest (entrypoint, setjmp/longjmp addresses)
 CMakeLists.txt              build script (rexglue_project + OBJECT hook library)
-CMakePresets.json           win-amd64 / etc. presets; CMAKE_PREFIX_PATH → .tools SDK
+CMakePresets.json           stock ReXGlue presets (win-amd64, etc.)
 src/main.cpp                PdcProtourApp: ROV/FSI lighting defaults + cache: drive mount
 src/pdc_protour_hooks.cpp   hook file (empty for now)
 run.cmd                     launches the Release build with --hid.mnk_mode=true
-assets/                     game files extracted from your ISO (gitignored)
+assets/                     game files extracted from your own ISO (gitignored, not shipped)
 generated/                  codegen output (gitignored, rebuilt by the build)
 out/build/win-amd64/        build output; Release\pdc_protour.exe is the playable build
                             (runtime data: Release\user\utility_drive = cache: drive,
                              Release\user\cache = shader/pipeline cache)
-docs/screenshots/           captures from this machine
-.tools/                     ReXGlue SDK zip + unpacked package, extract-xiso, test scripts,
-                            run logs, capture scripts (dev artifacts, gitignored)
-.ref/rexglue-sdk/           read-only source checkout of SDK v0.15.0 for reference (gitignored)
+docs/screenshots/           before/after captures from the recomp
 ```
 
 ## Reproducing the investigation
@@ -244,9 +239,9 @@ docs/screenshots/           captures from this machine
 - LLDB plus the Debug PDBs (`out/build/win-amd64/Debug`) were used to map the crash stack
   to `sub_824977A8`/`sub_8249F990` — the Debug preset writes `.pdb`s, the prebuilt Release
   binaries are stripped.
-- The capture scripts under `.tools/` (`gamecap.ps1`, `nav.ps1`, `montage.ps1`, `drive.ps1`)
-  drive the game through menus with keyboard injection and grab frames with
-  `PrintWindow(..., PW_RENDERFULLCONTENT)`.
+- The menu-driving and screen-capture scripts used during development were local helpers
+  and are not part of the repository; the frames they produced from the running recomp are
+  in `docs/screenshots/`.
 
 ## Legal
 
@@ -254,3 +249,7 @@ For personal use with the copy of the game you own. No game code or data is incl
 this project; everything under `assets/` comes from your own ISO. ReXGlue and Xbox 360 are
 trademarks of their respective owners; this is an independent educational project, not
 affiliated with or endorsed by Microsoft, Rebellion, Redoubt or O-Games.
+
+## AI usage
+
+AI is being used solely to help recompile the game. Future mods involving textures, UI and other features will be 100% human.
