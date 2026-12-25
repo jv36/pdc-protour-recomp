@@ -95,6 +95,7 @@ u32 ReadBe32(const u8* base, u32 guest_addr);
 u64 ReadBe64(const u8* base, u32 guest_addr);
 void WriteBe32(u8* base, u32 guest_addr, u32 value);
 void WriteBe64(u8* base, u32 guest_addr, u64 value);
+std::string HexDump(const u8* base, u32 addr, u32 count);
 
 bool ExperimentEnabled() {
   static const bool enabled = [] { return std::getenv("PDC_ONLINE_EXPERIMENT") != nullptr; }();
@@ -170,6 +171,142 @@ void HandleXgiReadStats(u8* base, u32 buffer_ptr) {
   base[cols_addr + 8] = 2;                   // X_USER_DATA_TYPE::INT64
   WriteBe64(base, cols_addr + 16, 0);
   REXLOG_INFO("ONLINE:   wrote synthetic stats (column_id={})", column_id);
+}
+
+u32 CallSdkExport(PPCContext& ctx, rex::kernel::ExportModule module, u32 ordinal, u8* base, u64 r3,
+                  u64 r4, u64 r5, u64 r6 = 0) {
+  const u64 saved_r3 = ctx.r3.u64;
+  const u64 saved_r4 = ctx.r4.u64;
+  const u64 saved_r5 = ctx.r5.u64;
+  const u64 saved_r6 = ctx.r6.u64;
+  const u64 saved_lr = ctx.lr;
+  ctx.r3.u64 = r3;
+  ctx.r4.u64 = r4;
+  ctx.r5.u64 = r5;
+  ctx.r6.u64 = r6;
+  const auto* entry = rex::kernel::FindByOrdinal(module, static_cast<u16>(ordinal));
+  u32 result = kXErrorInvalidParameter;
+  if (entry && entry->fn) {
+    entry->fn(ctx, base);
+    result = ctx.r3.u32;
+  }
+  ctx.r3.u64 = saved_r3;
+  ctx.r4.u64 = saved_r4;
+  ctx.r5.u64 = saved_r5;
+  ctx.r6.u64 = saved_r6;
+  ctx.lr = saved_lr;
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// XNetQosLookup (XAM 0x46): the SDK stubs this out and leaves the title's XNQOS block
+// unwritten. Allocate it via XamAlloc and report every target as contacted/complete.
+// ---------------------------------------------------------------------------
+
+constexpr u32 kOrdinalXamAlloc = 0x1EA;
+constexpr u32 kOrdinalXamFree = 0x1EC;
+constexpr u32 kOrdinalKeSetEvent = 0x9D;
+constexpr u32 kOrdinalNetDllXNetQosLookup = 0x46;
+constexpr u32 kOrdinalNetDllXNetQosRelease = 0x48;
+
+u32 g_our_qos_blocks[16] = {};
+int g_our_qos_count = 0;
+
+bool TakeQosBlock(u32 addr) {
+  for (int i = 0; i < g_our_qos_count; ++i) {
+    if (g_our_qos_blocks[i] == addr) {
+      g_our_qos_blocks[i] = g_our_qos_blocks[--g_our_qos_count];
+      return true;
+    }
+  }
+  return false;
+}
+
+void WriteBe16(u8* base, u32 addr, u32 value) {
+  base[addr] = static_cast<u8>(value >> 8);
+  base[addr + 1] = static_cast<u8>(value);
+}
+
+u32 HandleQosLookup(PPCContext& ctx, u8* base) {
+  const u32 caller = ctx.r3.u32;
+  const u32 num_remote = ctx.r4.u32;
+  const u32 remote_ptrs = ctx.r5.u32;
+  const u32 session_ptrs = ctx.r6.u32;
+  const u32 key_ptrs = ctx.r7.u32;
+  const u32 num_gateways = ctx.r8.u32;
+  const u32 gateways = ctx.r9.u32;
+  const u32 service_ids = ctx.r10.u32;
+  const u32 sp = ctx.r1.u32;
+  const u32 probes_count = ReadBe32(base, sp + 84);
+  const u32 bits_per_second = ReadBe32(base, sp + 92);
+  const u32 flags = ReadBe32(base, sp + 100);
+  const u32 event_handle = ReadBe32(base, sp + 108);
+  const u32 qos_ptr = ReadBe32(base, sp + 116);
+  REXLOG_INFO(
+      "ONLINE: XNetQosLookup caller={} remote={} gateways={} probes={} bps={} flags={:#x} "
+      "event={:#x} qos_ptr={:#x} remote_ptrs={:#x} sessions={:#x} keys={:#x} gw={:#x} svc={:#x}",
+      caller, num_remote, num_gateways, probes_count, bits_per_second, flags, event_handle,
+      qos_ptr, remote_ptrs, session_ptrs, key_ptrs, gateways, service_ids);
+  for (u32 i = 0; i < num_remote && i < 4; ++i) {
+    if (remote_ptrs >= 0x10000) {
+      const u32 p = ReadBe32(base, remote_ptrs + i * 4);
+      if (p >= 0x10000) {
+        REXLOG_INFO("ONLINE:   remote[{}] XNADDR [{}]", i, HexDump(base, p, 0x24));
+      }
+    }
+    if (session_ptrs >= 0x10000) {
+      const u32 p = ReadBe32(base, session_ptrs + i * 4);
+      if (p >= 0x10000) {
+        REXLOG_INFO("ONLINE:   session[{}] [{}]", i, HexDump(base, p, 8));
+      }
+    }
+    if (key_ptrs >= 0x10000) {
+      const u32 p = ReadBe32(base, key_ptrs + i * 4);
+      if (p >= 0x10000) {
+        REXLOG_INFO("ONLINE:   key[{}] [{}]", i, HexDump(base, p, 16));
+      }
+    }
+  }
+  if (qos_ptr < 0x10000) {
+    return 0x80070057u;
+  }
+  const u32 count = num_remote + num_gateways;
+  if (count == 0 || count > 64) {
+    return 0x80070057u;
+  }
+  const u32 size = 0x20 + 0x18 * count;
+  WriteBe32(base, qos_ptr, 0);
+  const u32 alloc_result = CallSdkExport(ctx, rex::kernel::ExportModule::kXAM, kOrdinalXamAlloc,
+                                         base, 0, size, qos_ptr);
+  const u32 qos_addr = ReadBe32(base, qos_ptr);
+  if (alloc_result != 0 || qos_addr < 0x10000) {
+    REXLOG_WARN("ONLINE:   XamAlloc failed res={:#x}", alloc_result);
+    return 0x80004005u;
+  }
+  if (g_our_qos_count < 16) {
+    g_our_qos_blocks[g_our_qos_count++] = qos_addr;
+  }
+  WriteBe32(base, qos_addr + 0, count);
+  WriteBe32(base, qos_addr + 4, 0);  // count_pending
+  for (u32 i = 0; i < count; ++i) {
+    const u32 info = qos_addr + 8 + i * 0x18;
+    base[info + 0] = 0x01 | 0x02;  // XNET_XNQOSINFO_COMPLETE | TARGET_CONTACTED
+    base[info + 1] = 0;
+    WriteBe16(base, info + 2, probes_count ? probes_count : 1);  // probes_xmit
+    WriteBe16(base, info + 4, probes_count);                      // probes_recv
+    WriteBe16(base, info + 6, 0);                                 // data_len
+    WriteBe32(base, info + 8, 0);                                 // data_ptr
+    WriteBe16(base, info + 12, 10);                               // rtt_min
+    WriteBe16(base, info + 14, 10);                               // rtt_med
+    WriteBe32(base, info + 16, 5u * 1024 * 1024);                 // up_bits_per_sec
+    WriteBe32(base, info + 20, 5u * 1024 * 1024);                 // down_bits_per_sec
+  }
+  if (event_handle) {
+    CallSdkExport(ctx, rex::kernel::ExportModule::kXboxkrnl, kOrdinalKeSetEvent, base,
+                  event_handle, 0, 0);
+  }
+  REXLOG_INFO("ONLINE:   qos block at {:#x} count={}", qos_addr, count);
+  return 0;
 }
 
 u32 ForwardToSdk(u32 ordinal, PPCContext& ctx, u8* base) {
@@ -476,6 +613,98 @@ u32 HandleFriendsCreateEnumerator(u8* base, u32 task_ptr, u32 args_list_ptr) {
   return 0x80004005u;  // X_ERROR_FUNCTION_FAILED
 }
 
+// ---------------------------------------------------------------------------
+// XGI 0xB001C (XSessionSearchEx) — log the search, and with PDC_ONLINE_SEARCH=fake write one
+// synthetic session into the caller's results buffer.
+// ---------------------------------------------------------------------------
+
+constexpr u32 kXgiMsgSessionSearchEx = 0x000B001C;
+
+std::string HexDump(const u8* base, u32 addr, u32 count) {
+  std::string out;
+  if (addr < 0x10000) {
+    return out;
+  }
+  char hex[4];
+  for (u32 i = 0; i < count; ++i) {
+    std::snprintf(hex, sizeof(hex), "%02X", base[addr + i]);
+    out += hex;
+  }
+  return out;
+}
+
+void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
+  if (buffer_ptr < 0x10000) {
+    return;
+  }
+  const u32 proc_index = ReadBe32(base, buffer_ptr + 0);
+  const u32 user_index = ReadBe32(base, buffer_ptr + 4);
+  const u32 num_results = ReadBe32(base, buffer_ptr + 8);
+  const u32 props_ctx = ReadBe32(base, buffer_ptr + 12);
+  const u32 num_props = props_ctx >> 16;
+  const u32 num_ctx = props_ctx & 0xFFFF;
+  const u32 props_ptr = ReadBe32(base, buffer_ptr + 16);
+  const u32 ctx_ptr = ReadBe32(base, buffer_ptr + 20);
+  const u32 results_size = ReadBe32(base, buffer_ptr + 24);
+  const u32 results_ptr = ReadBe32(base, buffer_ptr + 28);
+  const u32 num_users = ReadBe32(base, buffer_ptr + 32);
+  REXLOG_INFO(
+      "ONLINE: XGI XSessionSearchEx proc={} user={} num_results={} num_props={} num_ctx={} "
+      "props={:#x} ctx={:#x} results={:#x}/{} num_users={}",
+      proc_index, user_index, num_results, num_props, num_ctx, props_ptr, ctx_ptr, results_ptr,
+      results_size, num_users);
+  if (props_ptr >= 0x10000) {
+    REXLOG_INFO("ONLINE:   props [{}]", HexDump(base, props_ptr, num_props * 24));
+  }
+  if (ctx_ptr >= 0x10000) {
+    REXLOG_INFO("ONLINE:   ctx   [{}]", HexDump(base, ctx_ptr, num_ctx * 8));
+  }
+  const char* mode = std::getenv("PDC_ONLINE_SEARCH");
+  if (!mode || std::strcmp(mode, "fake") != 0) {
+    return;
+  }
+  if (results_ptr < 0x10000 || results_size < 0x64) {
+    return;
+  }
+  std::memset(base + results_ptr, 0, 0x200 < results_size ? 0x200 : results_size);
+  const u32 header_addr = results_ptr;
+  const u32 result_addr = results_ptr + 8;
+  const u32 ctx_dst = result_addr + 0x5C;
+  const u32 props_dst = ctx_dst + num_ctx * 8;
+  WriteBe32(base, header_addr + 0, 1);              // search_results_count
+  WriteBe32(base, header_addr + 4, result_addr);    // search_results_ptr
+  // XSESSION_SEARCHRESULT: XSESSION_INFO (0x3C) + slot counts + props/ctx.
+  static const u8 kSessionId[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+  std::memcpy(base + result_addr + 0, kSessionId, 8);
+  // XNADDR @8: ina, inaOnline, wPortOnline, abEnet[6], abOnline[6]
+  WriteBe32(base, result_addr + 8, 0x0A000001u);   // ina = 10.0.0.1
+  WriteBe32(base, result_addr + 12, 0x0A000001u);  // inaOnline = 10.0.0.1
+  WriteBe32(base, result_addr + 16, 3074u << 16);  // wPortOnline (BE u16 at +16)
+  static const u8 kMac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+  std::memcpy(base + result_addr + 18, kMac, 6);
+  static const u8 kOnline[6] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
+  std::memcpy(base + result_addr + 24, kOnline, 6);
+  for (u32 i = 0; i < 16; ++i) {
+    base[result_addr + 0x2C + i] = static_cast<u8>(0x10 + i);  // keyExchangeKey
+  }
+  WriteBe32(base, result_addr + 0x3C, 1);  // open_public_slots
+  WriteBe32(base, result_addr + 0x40, 0);  // open_private_slots
+  WriteBe32(base, result_addr + 0x44, 1);  // filled_public_slots
+  WriteBe32(base, result_addr + 0x48, 0);  // filled_private_slots
+  WriteBe32(base, result_addr + 0x4C, num_props);
+  WriteBe32(base, result_addr + 0x50, num_ctx);
+  WriteBe32(base, result_addr + 0x54, props_dst);
+  WriteBe32(base, result_addr + 0x58, ctx_dst);
+  if (ctx_ptr >= 0x10000 && num_ctx) {
+    std::memcpy(base + ctx_dst, base + ctx_ptr, num_ctx * 8);
+  }
+  if (props_ptr >= 0x10000 && num_props) {
+    std::memcpy(base + props_dst, base + props_ptr, num_props * 24);
+  }
+  REXLOG_INFO("ONLINE:   wrote fake search result (result={:#x} ctx={:#x} props={:#x})",
+              result_addr, ctx_dst, props_dst);
+}
+
 u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base,
                     u32& extended_error, u32& overlapped_length) {
   extended_error = 0;
@@ -584,14 +813,27 @@ void TraceOnlineState(u8* base) {
   if ((++counter % 15) != 0) {
     return;
   }
+  const u32 join = ReadBe32(base, 0x8284F90C);
+  u32 jstep = 0, jres = 0, jovr = 0, jovx = 0, j180 = 0, jh = 0, j212 = 0;
+  if (join >= 0x10000) {
+    jstep = ReadBe32(base, join + 216);
+    jres = ReadBe32(base, join + 184);
+    jovr = ReadBe32(base, join + 152);
+    jovx = ReadBe32(base, join + 176);
+    j180 = base[join + 180];
+    jh = ReadBe32(base, join + 0);
+    j212 = ReadBe32(base, join + 212);
+  }
   REXLOG_INFO(
       "ONLINE TRACE: conn={} prog={} b28_0={} g24={} g26={} sess={:#x} dlFin={} dlPend={} res56={:#x} "
-      "ovRes={:#x} ovLen={} g0={} g1={} g2={} g3={} g4={} g5={}",
+      "ovRes={:#x} ovLen={} g0={} g1={} g2={} g3={} g4={} g5={} join={:#x} jstep={} jres={:#x} "
+      "jovr={:#x} jovx={:#x} j180={} jh={:#x} j212={:#x}",
       ReadBe32(base, 0x826BB4E8), ReadBe32(base, 0x82855AE0), base[0x82855ADC], base[0x8285C85C],
       base[0x8285C85E], ReadBe32(base, 0x826CE394), base[0x826A7C24], base[0x826A7C25],
       ReadBe32(base, 0x826A7C20), ReadBe32(base, 0x826A7C04), ReadBe32(base, 0x826A7C08),
       ReadBe32(base, 0x8285C844), ReadBe32(base, 0x8285C848), ReadBe32(base, 0x8285C84C),
-      ReadBe32(base, 0x8285C850), ReadBe32(base, 0x8285C854), ReadBe32(base, 0x8285C858));
+      ReadBe32(base, 0x8285C850), ReadBe32(base, 0x8285C854), ReadBe32(base, 0x8285C858), join,
+      jstep, jres, jovr, jovx, j180, jh, j212);
 }
 
 REX_HOOK_RAW(__imp__XamInputGetState) {
@@ -633,6 +875,9 @@ REX_HOOK_RAW(__imp__XMsgStartIORequest) {
   if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgReadStats) {
     HandleXgiReadStats(base, buffer_ptr);
   }
+  if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgSessionSearchEx) {
+    HandleXgiSessionSearchEx(base, buffer_ptr);
+  }
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
     REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
     u32 extended_error = 0;
@@ -670,6 +915,9 @@ REX_HOOK_RAW(__imp__XMsgStartIORequestEx) {
   if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgReadStats) {
     HandleXgiReadStats(base, buffer_ptr);
   }
+  if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgSessionSearchEx) {
+    HandleXgiSessionSearchEx(base, buffer_ptr);
+  }
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
     REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
     u32 extended_error = 0;
@@ -690,4 +938,25 @@ REX_HOOK_RAW(__imp__XMsgStartIORequestEx) {
   if (overlapped_ptr && ctx.r3.u32 == kXErrorIoPending) {
     ctx.r3.u64 = kXErrorSuccess;
   }
+}
+
+// ---------------------------------------------------------------------------
+// XNet QoS (XAM 0x46 / 0x48)
+// ---------------------------------------------------------------------------
+
+REX_HOOK_RAW(__imp__NetDll_XNetQosLookup) {
+  if (!ExperimentEnabled()) {
+    ForwardToSdk(kOrdinalNetDllXNetQosLookup, ctx, base);
+    return;
+  }
+  ctx.r3.u64 = HandleQosLookup(ctx, base);
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetQosRelease) {
+  if (ExperimentEnabled() && TakeQosBlock(ctx.r4.u32)) {
+    CallSdkExport(ctx, rex::kernel::ExportModule::kXAM, kOrdinalXamFree, base, ctx.r4.u32, 0, 0);
+    ctx.r3.u64 = 0;
+    return;
+  }
+  ForwardToSdk(kOrdinalNetDllXNetQosRelease, ctx, base);
 }

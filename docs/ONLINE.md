@@ -34,9 +34,23 @@ online menu:
    (*"Searching for a match… Finding games / Found 0 games / Finding games…"*). The title
    calls XGI `0xB001C` **XSessionSearchEx** (via `XMsgStartIORequest`, overlapped on the
    stack): `proc_index=0, user_index=0, num_results=16, num_props=1, num_ctx=2,
-   results_buffer_size=21224`. With the SDK stub returning success and no results the game
-   reports 0 games and keeps searching. **Synthetic search results have not been written yet**
-   — that is the next step, followed by session join and peer gameplay traffic.
+   results_buffer_size=21224`, search contexts `{0x800A: 1, 0x800B: 0}` and one property
+   (`0x10000001`, INT32 value). With the SDK stub returning success and no results the game
+   reports 0 games and keeps searching.
+8. With `PDC_ONLINE_SEARCH=fake` the hook writes one synthetic `XSESSION_SEARCHRESULT` into
+   the results buffer (slots 1 open public / 1 filled public, contexts/properties copied from
+   the search). The title then shows *"Found 1 game — Connecting to game 1/1…"* and:
+   - calls `NetDll_XNetQosLookup` (XAM `0x46`) with the session's XNADDR/session id/key.
+     The SDK stubs this out; the hook allocates an `XNQOS` block via `XamAlloc`, reports the
+     target as `COMPLETE | TARGET_CONTACTED` with rtt 10ms / 5 MiB up+down, signals the event
+     and frees the block in a matching `NetDll_XNetQosRelease` hook.
+   - calls XGI `0x58006` XLiveBaseGetNatType (answered `NAT_OPEN`) and XGI `0xB0010`
+     **XSessionCreate** (`flags=0x42E`, 2 public slots).
+   - The title's join state machine (`sub_822BEFE8` / tick `sub_822BF208`, object at global
+     `0x8284F90C`) goes to step 2 and stops there: no `XSessionArbitrationRegister`
+     (`0xB001A`, step 3), `0xB0014` (step 5), `XSessionStart` (`0xB0015`, step 7) or
+     `0xB0011` (step 9) follow. The step map and the per-frame `ONLINE TRACE` globals are
+     documented in the hook source.
 
 ## What "online" is in this game
 
@@ -143,6 +157,7 @@ there, `Tested Locally = ?`).
 $env:PDC_ONLINE_EXPERIMENT = "1"   # enable the hooks (without it the branch behaves like main)
 $env:PDC_ONLINE_DL = "zeros"       # serve a 24-byte zero GameCompletion.dat (else FILE_NOT_FOUND)
 $env:PDC_ONLINE_FRIENDS = "ok"     # fake friends enumerator handle (else X_E_FAIL)
+$env:PDC_ONLINE_SEARCH = "fake"    # return one synthetic session from XSessionSearchEx
 $env:PDC_ONLINE_TRACE = "1"        # per-frame dump of the title's online state globals
 .\out\build\win-amd64\Debug\pdc_protour.exe --title.game_root=assets --hid.mnk_mode=true --log.level=debug
 ```
