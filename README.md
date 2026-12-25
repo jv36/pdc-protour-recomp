@@ -25,6 +25,10 @@ For now, fully working:
 - gameplay view (dartboard + player) renders and plays at ~50–60 fps (vsync)
 - also tested a career mode match and it saves and works
 
+> **Online:** not implemented. The separate `online` branch holds research notes and
+> experimental hooks only — see [docs/ONLINE.md](docs/ONLINE.md). `main` stays the known-good
+> offline build.
+
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.
 
