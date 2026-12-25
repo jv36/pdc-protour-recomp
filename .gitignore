@@ -1,0 +1,16 @@
+# Build output and codegen output
+/out/
+/generated/
+
+# Game data extracted from your own disc image — never commit
+/assets/
+
+# Local tooling / reference checkouts
+/.tools/
+/.ref/
+
+# OS/editor noise
+Thumbs.db
+.DS_Store
+*.user
+*.suo
