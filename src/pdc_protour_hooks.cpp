@@ -1,28 +1,14 @@
-// pdc_protour - ReXGlue Recompiled Project
+﻿// pdc_protour - ReXGlue Recompiled Project
 //
 // EXPERIMENTAL online research (branch: online). Off unless the environment variable
 // PDC_ONLINE_EXPERIMENT is set; without it every hook forwards to the stock SDK behaviour.
 //
-// Findings so far (see docs/ONLINE.md):
-//  - The title's online mode is Xbox LIVE only (1v1 quick match, leaderboards, party/invite).
-//    It has no System Link mode, so the XNK/LAN path cannot be used.
-//  - Sign-in gate: the SDK profile reports X_USER_SIGNIN_STATE 1 (signed in locally) and the
-//    game refuses to open the Xbox LIVE menu. With PDC_ONLINE_EXPERIMENT set, user 0 reports
-//    SignedInToLive (2) and every privilege is granted.
-//  - After that the game starts its LIVE flow through XAM app messages:
-//      XGI   0xB0021 XUserReadStats (async)
-//      XLiveBase 0x58035 XStorageBuildServerPath (sync)
-//      XLiveBase 0x58004 XLiveBaseGetLogonId (sync)
-//      XLiveBase 0x50009 XStorageDownloadToMemory (async, XMsgStartIORequest)
-//    XLiveBase (app 0xFC) is wrapped here: every message is logged, the async calls complete
-//    their XOVERLAPPED through the SDK's XMsgCompleteIORequest, and all messages currently
-//    answer X_E_SUCCESS. That is not enough for the game - it still reports "Could not
-//    establish a connection to Xbox LIVE" - so the actual XLIVEBASE handlers and an XStorage /
-//    matchmaking backend remain to be implemented.
+// See docs/ONLINE.md for the findings and the plan.
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include <rex/kernel/export.h>
 #include <rex/logging/log_category.h>
@@ -39,6 +25,7 @@ constexpr u32 kXLiveBaseAppId = 0xFC;
 constexpr u32 kOrdinalXamUserGetSigninState = 0x0210;
 constexpr u32 kOrdinalXamUserCheckPrivilege = 0x0212;
 constexpr u32 kOrdinalXamUserGetSigninInfo = 0x0227;
+constexpr u32 kOrdinalXamInputGetState = 0x0191;
 constexpr u32 kOrdinalXMsgInProcessCall = 0x01F4;
 constexpr u32 kOrdinalXMsgCompleteIORequest = 0x01F5;
 constexpr u32 kOrdinalXMsgStartIORequest = 0x01F7;
@@ -51,9 +38,138 @@ constexpr u32 kXErrorNoSuchUser = 0x80070490;
 constexpr u32 kXErrorIoPending = 0x800703E5u;
 constexpr u64 kPlayerXuid = 0xB13EBABEBABEBABEull;
 
+// X_STORAGE_BUILD_SERVER_PATH (XLiveBase 0x58035), 0x28 bytes.
+struct XStorageBuildServerPath {
+  be_u32 user_index;
+  be_u64 xuid;
+  be_u32 storage_location;
+  be_u32 storage_location_info_ptr;
+  be_u32 storage_location_info_size;
+  be_u32 file_name_ptr;
+  be_u32 server_path_ptr;
+  be_u32 server_path_length_ptr;
+};
+static_assert(sizeof(XStorageBuildServerPath) == 0x28);
+
+// XLIVEBASE_ASYNC_MESSAGE (argument of async XLiveBase messages), 0x28 bytes.
+struct XLiveBaseAsyncMessage {
+  be_u32 xlive_async_task_ptr;
+  be_u64 current_numerator;
+  be_u64 current_denominator;
+  be_u64 last_numerator;
+  be_u64 last_denominator;
+};
+static_assert(sizeof(XLiveBaseAsyncMessage) == 0x28);
+
+// XLIVE_ASYNC_TASK, 0x4C bytes.
+struct XLiveAsyncTask {
+  be_u32 ordinal;
+  be_u32 schema_data_ptr;
+  be_u32 schema_index;
+  be_u32 task_flags;
+  be_u32 live_async_task_internal_ptr;
+  be_u32 internal_task_size;
+  be_u32 marshalled_request_ptr;
+  be_u32 marshalled_request_size;
+  be_u32 total_wire_buffe_size;
+  be_u32 counter;
+  be_u32 logon_id;
+  be_u32 results_ptr;
+  be_u32 results_size;
+  u8 wire_buffer[0x14];
+  be_u32 overlapped_ptr;
+};
+static_assert(sizeof(XLiveAsyncTask) == 0x4C);
+
+// X_STORAGE_DOWNLOAD_TO_MEMORY_RESULTS, 0x14 bytes (packed 1).
+#pragma pack(push, 1)
+struct XStorageDownloadToMemoryResults {
+  be_u32 bytes_total;
+  be_u64 xuid_owner;
+  u8 ft_created[8];
+};
+#pragma pack(pop)
+static_assert(sizeof(XStorageDownloadToMemoryResults) == 0x14);
+
+u32 ReadBe32(const u8* base, u32 guest_addr);
+u64 ReadBe64(const u8* base, u32 guest_addr);
+void WriteBe32(u8* base, u32 guest_addr, u32 value);
+void WriteBe64(u8* base, u32 guest_addr, u64 value);
+
 bool ExperimentEnabled() {
   static const bool enabled = [] { return std::getenv("PDC_ONLINE_EXPERIMENT") != nullptr; }();
   return enabled;
+}
+
+// ---------------------------------------------------------------------------
+// XGI 0xB0021 (XUserReadStats) synthetic result. The title reads one view, one row and one
+// INT64 column back from its results buffer (X_USER_STATS_READ_RESULTS tree).
+// ---------------------------------------------------------------------------
+
+constexpr u32 kXgiAppId = 0xFB;
+constexpr u32 kXgiMsgReadStats = 0x000B0021;
+
+void HandleXgiReadStats(u8* base, u32 buffer_ptr) {
+  if (buffer_ptr < 0x10000) {
+    return;
+  }
+  const u32 title_id = ReadBe32(base, buffer_ptr + 0);
+  const u32 xuids_count = ReadBe32(base, buffer_ptr + 4);
+  const u32 xuids_ptr = ReadBe32(base, buffer_ptr + 8);
+  const u32 specs_count = ReadBe32(base, buffer_ptr + 12);
+  const u32 specs_ptr = ReadBe32(base, buffer_ptr + 16);
+  const u32 results_size = ReadBe32(base, buffer_ptr + 20);
+  const u32 results_ptr = ReadBe32(base, buffer_ptr + 24);
+  u32 view_id = 0;
+  u32 num_cols = 0;
+  u32 col0 = 0;
+  u32 col1 = 0;
+  if (specs_ptr >= 0x10000) {
+    view_id = ReadBe32(base, specs_ptr + 0);
+    num_cols = ReadBe32(base, specs_ptr + 4);
+    const u32 raw0 = ReadBe32(base, specs_ptr + 8);
+    col0 = raw0 >> 16;
+    col1 = raw0 & 0xFFFF;
+  }
+  u64 xuid = 0;
+  if (xuids_ptr >= 0x10000) {
+    std::memcpy(&xuid, base + xuids_ptr, 8);
+    xuid = __builtin_bswap64(xuid);
+  }
+  REXLOG_INFO(
+      "ONLINE: XGI XUserReadStats title={} xuids={}/{:#x}({:016X}) specs={}/{:#x} view={:#x} "
+      "num_cols={} col0={} col1={} results={:#x}/{}",
+      title_id, xuids_count, xuids_ptr, xuid, specs_count, specs_ptr, view_id, num_cols, col0,
+      col1, results_ptr, results_size);
+  if (results_ptr < 0x10000 || results_size < 0x60) {
+    return;
+  }
+  // Layout: results header (8), view (0x10), row (0x30), column (0x18) -> 0x60.
+  u8* r = base + results_ptr;
+  std::memset(r, 0, 0x60);
+  const u32 results_addr = results_ptr;
+  const u32 views_addr = results_addr + 8;
+  const u32 rows_addr = results_addr + 8 + 0x10;
+  const u32 cols_addr = rows_addr + 0x30;
+  WriteBe32(base, results_addr + 0, 1);      // num_views
+  WriteBe32(base, results_addr + 4, views_addr);
+  WriteBe32(base, views_addr + 0, view_id);  // view_id
+  WriteBe32(base, views_addr + 4, 1);        // total_view_rows
+  WriteBe32(base, views_addr + 8, 1);        // num_rows
+  WriteBe32(base, views_addr + 12, rows_addr);
+  WriteBe64(base, rows_addr + 0, xuid ? xuid : kPlayerXuid);
+  WriteBe32(base, rows_addr + 8, 1);         // rank
+  WriteBe64(base, rows_addr + 16, 0);        // i64Rating
+  std::memcpy(base + rows_addr + 24, "Player\0\0\0\0\0\0\0\0\0\0", 16);
+  WriteBe32(base, rows_addr + 40, 1);        // num_columns
+  WriteBe32(base, rows_addr + 44, cols_addr);
+  // X_USER_STATS_COLUMN: column_id u16 @0, X_USER_DATA @8 (type @8, value @16).
+  const u16 column_id = static_cast<u16>(col0 ? col0 : col1);
+  base[cols_addr + 1] = static_cast<u8>(column_id & 0xFF);
+  base[cols_addr + 0] = static_cast<u8>(column_id >> 8);
+  base[cols_addr + 8] = 2;                   // X_USER_DATA_TYPE::INT64
+  WriteBe64(base, cols_addr + 16, 0);
+  REXLOG_INFO("ONLINE:   wrote synthetic stats (column_id={})", column_id);
 }
 
 u32 ForwardToSdk(u32 ordinal, PPCContext& ctx, u8* base) {
@@ -66,41 +182,310 @@ u32 ForwardToSdk(u32 ordinal, PPCContext& ctx, u8* base) {
   return kXErrorInvalidParameter;
 }
 
-void WriteBe32(u8* base, u32 guest_addr, u32 value) {
-  value = __builtin_bswap32(value);
-  std::memcpy(base + guest_addr, &value, sizeof(value));
-}
-
 u32 ReadBe32(const u8* base, u32 guest_addr) {
   u32 value = 0;
   std::memcpy(&value, base + guest_addr, sizeof(value));
   return __builtin_bswap32(value);
 }
 
-void CompleteOverlapped(PPCContext& ctx, u8* base, u32 overlapped_ptr, u32 result) {
+u64 ReadBe64(const u8* base, u32 guest_addr) {
+  u64 value = 0;
+  std::memcpy(&value, base + guest_addr, sizeof(value));
+  return __builtin_bswap64(value);
+}
+
+void WriteBe32(u8* base, u32 guest_addr, u32 value) {
+  value = __builtin_bswap32(value);
+  std::memcpy(base + guest_addr, &value, sizeof(value));
+}
+
+void WriteBe64(u8* base, u32 guest_addr, u64 value) {
+  value = __builtin_bswap64(value);
+  std::memcpy(base + guest_addr, &value, sizeof(value));
+}
+
+// Reads a big-endian UTF-16 string from guest memory. Returns empty on unreadable input.
+std::string ReadGuestWide(u8* base, u32 guest_addr, size_t max_units = 128) {
+  std::string out;
+  if (guest_addr < 0x10000) {
+    return out;
+  }
+  const u8* p = base + guest_addr;
+  for (size_t i = 0; i < max_units; ++i) {
+    const u16 unit = static_cast<u16>((p[i * 2] << 8) | p[i * 2 + 1]);
+    if (!unit) {
+      break;
+    }
+    if (unit < 0x20 || unit > 0x7E) {
+      out.push_back('?');
+    } else {
+      out.push_back(static_cast<char>(unit));
+    }
+  }
+  return out;
+}
+
+// Writes a UTF-16BE string plus terminator. Returns the number of code units including the
+// terminator, or 0 when the destination is null.
+u32 WriteGuestWide(u8* base, u32 guest_addr, const std::string& text, u32 capacity_units) {
+  if (guest_addr < 0x10000 || capacity_units == 0) {
+    return 0;
+  }
+  u8* p = base + guest_addr;
+  const u32 count = static_cast<u32>(text.size());
+  const u32 written = count + 1 <= capacity_units ? count : capacity_units - 1;
+  for (u32 i = 0; i < written; ++i) {
+    p[i * 2] = 0;
+    p[i * 2 + 1] = static_cast<u8>(text[i]);
+  }
+  p[written * 2] = 0;
+  p[written * 2 + 1] = 0;
+  return written + 1;
+}
+
+void DumpOverlapped(const char* tag, u8* base, u32 overlapped_ptr) {
+  if (overlapped_ptr < 0x10000) {
+    return;
+  }
+  REXLOG_INFO(
+      "ONLINE:   overlapped({}) @{:#x}: result={:#x} len={} ctx={:#x} event={:#x} routine={:#x} "
+      "routine_ctx={:#x} ext={:#x}",
+      tag, overlapped_ptr, ReadBe32(base, overlapped_ptr + 0), ReadBe32(base, overlapped_ptr + 4),
+      ReadBe32(base, overlapped_ptr + 8), ReadBe32(base, overlapped_ptr + 12),
+      ReadBe32(base, overlapped_ptr + 16), ReadBe32(base, overlapped_ptr + 20),
+      ReadBe32(base, overlapped_ptr + 24));
+}
+
+void CompleteOverlapped(PPCContext& ctx, u8* base, u32 overlapped_ptr, u32 result,
+                        u32 extended_error = 0, u32 length = 0) {
   // XMsgCompleteIORequest(overlapped, result, extended_error, length)
+  DumpOverlapped("before", base, overlapped_ptr);
   const u64 saved_r3 = ctx.r3.u64;
   const u64 saved_r4 = ctx.r4.u64;
   const u64 saved_r5 = ctx.r5.u64;
   const u64 saved_r6 = ctx.r6.u64;
   ctx.r3.u64 = overlapped_ptr;
   ctx.r4.u64 = result;
-  ctx.r5.u64 = 0;
-  ctx.r6.u64 = 0;
+  ctx.r5.u64 = extended_error;
+  ctx.r6.u64 = length;
   ForwardToSdk(kOrdinalXMsgCompleteIORequest, ctx, base);
   ctx.r3.u64 = saved_r3;
   ctx.r4.u64 = saved_r4;
   ctx.r5.u64 = saved_r5;
   ctx.r6.u64 = saved_r6;
+  DumpOverlapped("after", base, overlapped_ptr);
 }
 
-u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base) {
-  char dump[3 * 24 + 1] = {};
-  size_t pos = 0;
+// File storage state kept across calls so downloads can serve what was uploaded / configured.
+constexpr u32 kTitleId = 0x4F4707D1;
+constexpr u32 kFacilityPerTitle = 2;
+constexpr u32 kFacilityPerUserTitle = 3;
+
+std::string FormatGuestServerPath(u32 facility, u64 xuid, const std::string& filename) {
+  char buf[256];
+  if (facility == kFacilityPerTitle) {
+    std::snprintf(buf, sizeof(buf), "//title.%08x/t:%08x/%s", kTitleId, kTitleId,
+                  filename.c_str());
+  } else if (facility == kFacilityPerUserTitle) {
+    std::snprintf(buf, sizeof(buf), "//tuser.%08x/u:%016llx/%08x/%s", kTitleId,
+                  static_cast<unsigned long long>(xuid), kTitleId, filename.c_str());
+  } else {
+    return {};
+  }
+  return buf;
+}
+
+// ---------------------------------------------------------------------------
+// XLiveBase message handlers
+// ---------------------------------------------------------------------------
+
+u32 HandleStorageBuildServerPath(u8* base, u32 buffer_ptr) {
+  if (buffer_ptr < 0x10000) {
+    return kXErrorInvalidParameter;
+  }
+  auto* args = reinterpret_cast<XStorageBuildServerPath*>(base + buffer_ptr);
+  const u32 user_index = args->user_index;
+  u64 xuid = args->xuid;
+  const u32 storage_location = args->storage_location;
+  const u32 info_ptr = args->storage_location_info_ptr;
+  const u32 info_size = args->storage_location_info_size;
+  const u32 file_name_ptr = args->file_name_ptr;
+  const u32 server_path_ptr = args->server_path_ptr;
+  const u32 server_path_length_ptr = args->server_path_length_ptr;
+  const std::string file_name = ReadGuestWide(base, file_name_ptr);
+  const u32 capacity = server_path_length_ptr ? ReadBe32(base, server_path_length_ptr) : 0;
+  REXLOG_INFO(
+      "ONLINE: XStorageBuildServerPath user={} xuid={:016X} location={} info={:#x}/{:#x} "
+      "file='{}' path_ptr={:#x} len_ptr={:#x} cap={}",
+      user_index, xuid, storage_location, info_ptr, info_size, file_name, server_path_ptr,
+      server_path_length_ptr, capacity);
+  if (xuid == 0) {
+    xuid = kPlayerXuid;
+  }
+  const std::string guest_path = FormatGuestServerPath(storage_location, xuid, file_name);
+  if (guest_path.empty()) {
+    REXLOG_WARN("ONLINE:   unsupported storage facility {}", storage_location);
+    return kXErrorSuccess;
+  }
+  const u32 required = static_cast<u32>(guest_path.size()) + 1;
+  if (server_path_ptr) {
+    // Some titles pass the buffer capacity in *len_ptr, others pass 0.
+    u32 write_capacity = capacity ? capacity : 520;
+    if (write_capacity < required) {
+      REXLOG_WARN("ONLINE:   capacity {} < required {}", write_capacity, required);
+      if (server_path_length_ptr) {
+        WriteBe32(base, server_path_length_ptr, required);
+      }
+      return 0x80070057u;  // X_E_INVALIDARG
+    }
+    WriteGuestWide(base, server_path_ptr, guest_path, write_capacity);
+    REXLOG_INFO("ONLINE:   wrote '{}' to {:#x}", guest_path, server_path_ptr);
+  }
+  if (server_path_length_ptr) {
+    WriteBe32(base, server_path_length_ptr, required);
+  }
+  REXLOG_INFO("ONLINE:   server path '{}' len={}", guest_path, required);
+  return kXErrorSuccess;
+}
+
+u32 HandleStorageDownloadToMemory(u8* base, u32 buffer_ptr, u32& extended_error,
+                                  u32& overlapped_length) {
+  extended_error = 0;
+  overlapped_length = 0;
+  if (buffer_ptr < 0x10000) {
+    return kXErrorInvalidParameter;
+  }
+  auto* msg = reinterpret_cast<XLiveBaseAsyncMessage*>(base + buffer_ptr);
+  const u32 task_ptr = msg->xlive_async_task_ptr;
+  if (task_ptr < 0x10000) {
+    REXLOG_WARN("ONLINE: XStorageDownloadToMemory: null task");
+    return kXErrorInvalidParameter;
+  }
+  auto* task = reinterpret_cast<XLiveAsyncTask*>(base + task_ptr);
+  const u32 request_ptr = task->marshalled_request_ptr;
+  const u32 request_size = task->marshalled_request_size;
+  const u32 results_ptr = task->results_ptr;
+  const u32 results_size = task->results_size;
+  REXLOG_INFO(
+      "ONLINE: XStorageDownloadToMemory task={:#x} ordinal={:#x} schema_idx={:#x} "
+      "req={:#x}/{} results={:#x}/{}/ov={:#x}",
+      task_ptr, static_cast<u32>(task->ordinal), static_cast<u32>(task->schema_index), request_ptr,
+      request_size, results_ptr, results_size, static_cast<u32>(task->overlapped_ptr));
+
+  if (request_ptr < 0x10000 || request_size < 16) {
+    return kXErrorInvalidParameter;
+  }
+  const u8* req = base + request_ptr;
+  const u32 user_index = ReadBe32(req, 0);
+  const u32 path_len = ReadBe32(req, 4);
+  const std::string server_path = ReadGuestWide(base, request_ptr + 8, path_len ? path_len : 1);
+  const u32 after_path = 8 + path_len * 2;
+  const u32 buffer_size = after_path + 4 <= request_size ? ReadBe32(req, after_path) : 0;
+  const u32 download_buffer = after_path + 8 <= request_size ? ReadBe32(req, after_path + 4) : 0;
+  REXLOG_INFO(
+      "ONLINE:   download user={} path_len={} path='{}' buffer_size={} buffer_addr={:#x}",
+      user_index, path_len, server_path, buffer_size, download_buffer);
+
+  if (results_ptr >= 0x10000 && results_size >= sizeof(XStorageDownloadToMemoryResults)) {
+    std::memset(base + results_ptr, 0, sizeof(XStorageDownloadToMemoryResults));
+    auto* results = reinterpret_cast<XStorageDownloadToMemoryResults*>(base + results_ptr);
+    results->xuid_owner = kPlayerXuid;
+  }
+
+  // PDC_ONLINE_DL: "zeros" -> successful download of zero-filled data,
+  //                "notfound" (default) -> proper X_ONLINE_E_STORAGE_FILE_NOT_FOUND.
+  const char* mode = std::getenv("PDC_ONLINE_DL");
+  const bool zeros = mode && std::strcmp(mode, "zeros") == 0;
+  REXLOG_INFO("ONLINE:   results pre: bytes_total={} xuid={:016X} ft={:016X}", [&] {
+    if (results_ptr < 0x10000) return 0u;
+    return ReadBe32(base, results_ptr);
+  }(), [&] {
+    if (results_ptr < 0x10000) return 0ull;
+    u64 v = 0;
+    std::memcpy(&v, base + results_ptr + 4, 8);
+    return __builtin_bswap64(v);
+  }(), [&] {
+    if (results_ptr < 0x10000) return 0ull;
+    const u32 hi = ReadBe32(base, results_ptr + 12);
+    const u32 lo = ReadBe32(base, results_ptr + 16);
+    return (static_cast<u64>(hi) << 32) | lo;
+  }());
+  if (zeros) {
+    if (download_buffer >= 0x10000 && buffer_size > 0 &&
+        download_buffer + buffer_size <= 0x90000000) {
+      std::memset(base + download_buffer, 0, buffer_size);
+    }
+    if (results_ptr >= 0x10000 && results_size >= sizeof(XStorageDownloadToMemoryResults)) {
+      auto* results = reinterpret_cast<XStorageDownloadToMemoryResults*>(base + results_ptr);
+      results->bytes_total = buffer_size;
+      results->xuid_owner = kPlayerXuid;
+      // X_FILETIME: high_part then low_part. Use 2026-01-01 as a plausible timestamp.
+      const u64 ft = 0x01DC4570F0000000ull;
+      results->ft_created[0] = static_cast<u8>(ft >> 56);
+      results->ft_created[1] = static_cast<u8>(ft >> 48);
+      results->ft_created[2] = static_cast<u8>(ft >> 40);
+      results->ft_created[3] = static_cast<u8>(ft >> 32);
+      results->ft_created[4] = static_cast<u8>(ft >> 24);
+      results->ft_created[5] = static_cast<u8>(ft >> 16);
+      results->ft_created[6] = static_cast<u8>(ft >> 8);
+      results->ft_created[7] = static_cast<u8>(ft);
+    }
+    overlapped_length = buffer_size;
+    REXLOG_INFO("ONLINE:   -> zeros success (bytes_total={})", buffer_size);
+    return kXErrorSuccess;
+  }
+  extended_error = 0x8015C004u;  // X_ONLINE_E_STORAGE_FILE_NOT_FOUND
+  REXLOG_INFO("ONLINE:   -> file not found (extended={:#x})", extended_error);
+  return 0x80004005u;  // X_ERROR_FUNCTION_FAILED
+}
+
+u32 HandleFriendsCreateEnumerator(u8* base, u32 task_ptr, u32 args_list_ptr) {
+  (void)task_ptr;
+  if (args_list_ptr < 0x10000) {
+    return kXErrorInvalidParameter;
+  }
+  auto read_arg_ptr = [&](u32 index) -> u32 {
+    return static_cast<u32>(ReadBe64(base, args_list_ptr + index * 0x10 + 8));
+  };
+  const u32 user_idx_ptr = read_arg_ptr(0);
+  const u32 start_idx_ptr = read_arg_ptr(1);
+  const u32 amount_ptr = read_arg_ptr(2);
+  const u32 buffer_ptr = read_arg_ptr(3);
+  const u32 handle_ptr = read_arg_ptr(4);
+  const u32 user_index = user_idx_ptr >= 0x10000 ? ReadBe32(base, user_idx_ptr) : 0;
+  const u32 start_index = start_idx_ptr >= 0x10000 ? ReadBe32(base, start_idx_ptr) : 0;
+  const u32 amount = amount_ptr >= 0x10000 ? ReadBe32(base, amount_ptr) : 0;
+  REXLOG_INFO(
+      "ONLINE: XFriendsCreateEnumerator user={} start={} amount={} buffer_ptr={:#x} "
+      "handle_ptr={:#x}",
+      user_index, start_index, amount, buffer_ptr, handle_ptr);
+  constexpr u32 kFriendItemSize = 0xC4;  // sizeof(X_ONLINE_FRIEND)
+  const char* mode = std::getenv("PDC_ONLINE_FRIENDS");
+  if (mode && std::strcmp(mode, "ok") == 0) {
+    const u32 handle = 0xF9000001u;
+    if (buffer_ptr >= 0x10000) {
+      WriteBe32(base, buffer_ptr, amount * kFriendItemSize);
+    }
+    if (handle_ptr >= 0x10000) {
+      WriteBe32(base, handle_ptr, handle);
+    }
+    REXLOG_INFO("ONLINE:   -> fake handle {:#x} buffer_size={}", handle, amount * kFriendItemSize);
+    return kXErrorSuccess;
+  }
+  REXLOG_INFO("ONLINE:   -> not supported yet (X_E_FAIL)");
+  return 0x80004005u;  // X_ERROR_FUNCTION_FAILED
+}
+
+u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base,
+                    u32& extended_error, u32& overlapped_length) {
+  extended_error = 0;
+  overlapped_length = 0;
+  char dump[3 * 16 + 1] = {};
   if (buffer_ptr >= 0x1000) {
-    for (u32 off = 0; off < 96 && pos + 4 < sizeof(dump); off += 4) {
-      pos += static_cast<size_t>(
-          std::snprintf(dump + pos, sizeof(dump) - pos, "%08X ", ReadBe32(base, buffer_ptr + off)));
+    size_t pos = 0;
+    for (u32 off = 0; off < 64 && pos + 4 < sizeof(dump); off += 4) {
+      pos += static_cast<size_t>(std::snprintf(dump + pos, sizeof(dump) - pos, "%08X ",
+                                               ReadBe32(base, buffer_ptr + off)));
     }
   }
   REXLOG_INFO("ONLINE: XLIVEBASE msg=0x{:08X} ptr=0x{:08X} len=0x{:X} data=[{}]", message,
@@ -117,9 +502,13 @@ u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base) {
         WriteBe32(base, buffer_ptr, 1);
       }
       return kXErrorSuccess;
+    case 0x00058035:  // XStorageBuildServerPath
+      return HandleStorageBuildServerPath(base, buffer_ptr);
+    case 0x00058020:  // XFriendsCreateEnumerator (sync, args: task, argument list)
+      return HandleFriendsCreateEnumerator(base, buffer_ptr, buffer_length);
+    case 0x00050009:  // XStorageDownloadToMemory
+      return HandleStorageDownloadToMemory(base, buffer_ptr, extended_error, overlapped_length);
     default:
-      // Not enough for the title: XStorageDownloadToMemory (0x50009) and friends need real
-      // implementations. Claiming success lets the message trace continue.
       return kXErrorSuccess;
   }
 }
@@ -155,8 +544,7 @@ REX_HOOK_RAW(__imp__XamUserGetSigninInfo) {
     ctx.r3.u64 = kXErrorNoSuchUser;
     return;
   }
-  const u64 xuid = __builtin_bswap64(kPlayerXuid);
-  std::memcpy(info + 0, &xuid, sizeof(xuid));
+  WriteBe64(base, info_ptr, kPlayerXuid);
   WriteBe32(base, info_ptr + 12, kSignedInToLive);
   std::memcpy(info + 24, "Player", 6);
   ctx.r3.u64 = kXErrorSuccess;
@@ -182,7 +570,39 @@ REX_HOOK_RAW(__imp__XamUserCheckPrivilege) {
 }
 
 // ---------------------------------------------------------------------------
-// XLIVEBASE (app 0xFC) message trace.
+// Diagnostic state trace: dumps the title's online state machine globals every
+// few frames (sampled from XamInputGetState, which the input loop calls).
+// Enable with PDC_ONLINE_TRACE=1.
+// ---------------------------------------------------------------------------
+
+void TraceOnlineState(u8* base) {
+  static bool enabled = std::getenv("PDC_ONLINE_TRACE") != nullptr;
+  if (!enabled) {
+    return;
+  }
+  static u32 counter = 0;
+  if ((++counter % 15) != 0) {
+    return;
+  }
+  REXLOG_INFO(
+      "ONLINE TRACE: conn={} prog={} b28_0={} g24={} g26={} sess={:#x} dlFin={} dlPend={} res56={:#x} "
+      "ovRes={:#x} ovLen={} g0={} g1={} g2={} g3={} g4={} g5={}",
+      ReadBe32(base, 0x826BB4E8), ReadBe32(base, 0x82855AE0), base[0x82855ADC], base[0x8285C85C],
+      base[0x8285C85E], ReadBe32(base, 0x826CE394), base[0x826A7C24], base[0x826A7C25],
+      ReadBe32(base, 0x826A7C20), ReadBe32(base, 0x826A7C04), ReadBe32(base, 0x826A7C08),
+      ReadBe32(base, 0x8285C844), ReadBe32(base, 0x8285C848), ReadBe32(base, 0x8285C84C),
+      ReadBe32(base, 0x8285C850), ReadBe32(base, 0x8285C854), ReadBe32(base, 0x8285C858));
+}
+
+REX_HOOK_RAW(__imp__XamInputGetState) {
+  ForwardToSdk(kOrdinalXamInputGetState, ctx, base);
+  if (ExperimentEnabled()) {
+    TraceOnlineState(base);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// XLIVEBASE (app 0xFC) message handling.
 // ---------------------------------------------------------------------------
 
 REX_HOOK_RAW(__imp__XMsgInProcessCall) {
@@ -191,7 +611,10 @@ REX_HOOK_RAW(__imp__XMsgInProcessCall) {
   const u32 arg1 = ctx.r5.u32;
   const u32 arg2 = ctx.r6.u32;
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
-    ctx.r3.u64 = HandleXLiveBase(message, arg1, arg2, base);
+    REXLOG_INFO("ONLINE: XMsgInProcessCall msg=0x{:08X} caller lr={:#x}", message, ctx.lr);
+    u32 extended_error = 0;
+    u32 overlapped_length = 0;
+    ctx.r3.u64 = HandleXLiveBase(message, arg1, arg2, base, extended_error, overlapped_length);
     return;
   }
   ForwardToSdk(kOrdinalXMsgInProcessCall, ctx, base);
@@ -203,19 +626,35 @@ REX_HOOK_RAW(__imp__XMsgStartIORequest) {
   const u32 overlapped_ptr = ctx.r5.u32;
   const u32 buffer_ptr = ctx.r6.u32;
   const u32 buffer_length = ctx.r7.u32;
+  if (ExperimentEnabled()) {
+    REXLOG_INFO("ONLINE: XMsgStartIORequest app=0x{:08X} msg=0x{:08X} overlapped=0x{:08X} lr={:#x}", app,
+                message, overlapped_ptr, ctx.lr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgReadStats) {
+    HandleXgiReadStats(base, buffer_ptr);
+  }
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
-    REXLOG_INFO("ONLINE: XMsgStartIORequest app=0x{:08X} msg=0x{:08X} overlapped=0x{:08X}", app,
-                message, overlapped_ptr);
-    const u32 result = HandleXLiveBase(message, buffer_ptr, buffer_length, base);
+    REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
+    u32 extended_error = 0;
+    u32 overlapped_length = 0;
+    const u32 result =
+        HandleXLiveBase(message, buffer_ptr, buffer_length, base, extended_error, overlapped_length);
+    REXLOG_INFO("ONLINE:   handle result=0x{:08X} ext=0x{:08X} len={}", result, extended_error,
+                overlapped_length);
     if (overlapped_ptr) {
-      CompleteOverlapped(ctx, base, overlapped_ptr, result);
-      ctx.r3.u64 = kXErrorIoPending;
-    } else {
-      ctx.r3.u64 = result;
+      CompleteOverlapped(ctx, base, overlapped_ptr, result, extended_error, overlapped_length);
     }
+    // The title's XDK wrapper expects S_OK (>= 0) when the async request was accepted; it returns
+    // ERROR_IO_PENDING (997) to its own callers and polls the overlapped block.
+    ctx.r3.u64 = result;
     return;
   }
   ForwardToSdk(kOrdinalXMsgStartIORequest, ctx, base);
+  // The XDK wrappers expect S_OK (>= 0) when an async request is accepted and then poll the
+  // overlapped block; the stock SDK returns X_ERROR_IO_PENDING instead.
+  if (overlapped_ptr && ctx.r3.u32 == kXErrorIoPending) {
+    ctx.r3.u64 = kXErrorSuccess;
+  }
 }
 
 REX_HOOK_RAW(__imp__XMsgStartIORequestEx) {
@@ -224,17 +663,31 @@ REX_HOOK_RAW(__imp__XMsgStartIORequestEx) {
   const u32 overlapped_ptr = ctx.r5.u32;
   const u32 buffer_ptr = ctx.r6.u32;
   const u32 buffer_length = ctx.r7.u32;
-  if (ExperimentEnabled() && app == kXLiveBaseAppId) {
+  if (ExperimentEnabled()) {
     REXLOG_INFO("ONLINE: XMsgStartIORequestEx app=0x{:08X} msg=0x{:08X} overlapped=0x{:08X}", app,
                 message, overlapped_ptr);
-    const u32 result = HandleXLiveBase(message, buffer_ptr, buffer_length, base);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgReadStats) {
+    HandleXgiReadStats(base, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXLiveBaseAppId) {
+    REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
+    u32 extended_error = 0;
+    u32 overlapped_length = 0;
+    const u32 result =
+        HandleXLiveBase(message, buffer_ptr, buffer_length, base, extended_error, overlapped_length);
+    REXLOG_INFO("ONLINE:   handle result=0x{:08X} ext=0x{:08X} len={}", result, extended_error,
+                overlapped_length);
     if (overlapped_ptr) {
-      CompleteOverlapped(ctx, base, overlapped_ptr, result);
-      ctx.r3.u64 = kXErrorIoPending;
-    } else {
-      ctx.r3.u64 = result;
+      CompleteOverlapped(ctx, base, overlapped_ptr, result, extended_error, overlapped_length);
     }
+    // The title's XDK wrapper expects S_OK (>= 0) when the async request was accepted; it returns
+    // ERROR_IO_PENDING (997) to its own callers and polls the overlapped block.
+    ctx.r3.u64 = result;
     return;
   }
   ForwardToSdk(kOrdinalXMsgStartIORequestEx, ctx, base);
+  if (overlapped_ptr && ctx.r3.u32 == kXErrorIoPending) {
+    ctx.r3.u64 = kXErrorSuccess;
+  }
 }

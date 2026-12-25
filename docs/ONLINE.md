@@ -1,8 +1,42 @@
 # Online / Xbox LIVE — research notes (branch `online`)
 
-**Status: not playable online yet.** This branch holds the research and the experimental
-hooks used to map what the game's online mode needs. `main` is untouched and remains the
-known-good offline build.
+**Status: the title connects to a (faked) Xbox LIVE, enters the Online Menu and runs its
+matchmaking search. An actual 1v1 match is not playable yet.** This branch holds the research
+and the experimental hooks. `main` is untouched and remains the known-good offline build.
+
+## Current progress (with `PDC_ONLINE_EXPERIMENT=1`)
+
+The gated hooks now take the title through its whole LIVE connection sequence and into the
+online menu:
+
+1. **Sign-in gate** — user 0 reports `SignedInToLive` (2) and every privilege is granted.
+2. **XGI `0xB0021` XUserReadStats** — the title reads the TrueSkill view
+   (`view=0xFFFF0000`, column 61 = `X_STATS_COLUMN_SKILL_SKILL`). The hook writes a synthetic
+   `X_USER_STATS_READ_RESULTS` tree (1 view → 1 row → 1 INT64 column) into the results buffer.
+3. **XLIVEBASE `0x58035` XStorageBuildServerPath** — the hook writes a real UTF-16BE path
+   `//tuser.4f4707d1/u:<xuid16>/4f4707d1/<name>` and its character length.
+4. **XLIVEBASE `0x50009` XStorageDownloadToMemory** — parses the marshalled
+   `XLIVE_ASYNC_TASK` / request (user, UTF-16 path, size, buffer address), fills the results
+   struct and download buffer, completes the overlapped block and returns `S_OK` from
+   `XMsgStartIORequest` (the XDK wrapper expects `>= 0` and returns 997/IO_PENDING itself).
+   `PDC_ONLINE_DL=zeros` serves a zero-filled 24-byte `GameCompletion.dat`; the default
+   reports `X_ONLINE_E_STORAGE_FILE_NOT_FOUND` (0x8015C004) in the overlapped extended error.
+   - Note: the title **polls** `XOVERLAPPED` itself (no event, no completion routine) and its
+     state machine processes completion on a later frame, so completing the overlapped
+     synchronously inside `XMsgStartIORequest` is fine as long as `S_OK` is returned.
+5. With all of the above the connection dialog ("Connecting…") finishes and the **Online
+   Menu** opens: *Quick Match*, *Create Private Match*, *Leaderboards*, *View Xbox LIVE
+   Party* (greyed out).
+6. `PDC_ONLINE_FRIENDS=ok` makes XLIVEBASE `0x58020` XFriendsCreateEnumerator return a fake
+   enumerator handle (items of size 0xC4); the default returns `X_E_FAIL`, which the title
+   tolerates (friends list stays empty).
+7. **Quick Match → Match Preferences → Search** opens the matchmaking dialog
+   (*"Searching for a match… Finding games / Found 0 games / Finding games…"*). The title
+   calls XGI `0xB001C` **XSessionSearchEx** (via `XMsgStartIORequest`, overlapped on the
+   stack): `proc_index=0, user_index=0, num_results=16, num_props=1, num_ctx=2,
+   results_buffer_size=21224`. With the SDK stub returning success and no results the game
+   reports 0 games and keeps searching. **Synthetic search results have not been written yet**
+   — that is the next step, followed by session join and peer gameplay traffic.
 
 ## What "online" is in this game
 
@@ -53,11 +87,16 @@ With `PDC_ONLINE_EXPERIMENT=1` (see `src/pdc_protour_hooks.cpp`):
    - XLIVEBASE `0x58004` → `XLiveBaseGetLogonId` (sync)
    - XLIVEBASE `0x50009` → `XStorageDownloadToMemory` (async, `XMsgStartIORequest` with an
      overlapped block)
-3. The hooks complete the overlapped block via the SDK's `XMsgCompleteIORequest`, answer
-   `X_E_SUCCESS` for every XLIVEBASE message, and fill the logon id / NAT type. The game
-   still ends at *"Could not establish a connection to Xbox LIVE"*, so those calls are not
-   satisfied by blanket success — the XStorage download and the follow-up checks need real
-   responses.
+3. Answering those with blanket success still ended at *"Could not establish a connection to
+   Xbox LIVE"*. The title's own state machine (found in `generated/default/*.cpp`, functions
+   `sub_822BA3E8`, `sub_822BD478`, `sub_822C0C38`, `sub_822C0DD8`) showed why:
+   - `XMsgStartIORequest` must return `S_OK` (>= 0) when the request is accepted; the wrapper
+     returns `ERROR_IO_PENDING` (997) itself and polls the overlapped result/extended error.
+   - the XStorage download must report either 24 bytes of data or, for a missing file,
+     `X_ONLINE_E_STORAGE_FILE_NOT_FOUND` (0x8015C004) in `overlapped->extended_error`.
+   - the XUserReadStats results buffer must contain a valid view/row/column tree whose column
+     is an INT64 value.
+   With those three behaviours implemented the connection completes.
 
 Observed message buffer for `XStorageDownloadToMemory` (`0x50009`, 0x28-byte request):
 `2FFA1030 00000000 …` (marshalled XStorage request; Xenia's netplay fork deserialises it
@@ -101,10 +140,13 @@ there, `Tested Locally = ?`).
 ## Trying the experiment
 
 ```powershell
-$env:PDC_ONLINE_EXPERIMENT = "1"
+$env:PDC_ONLINE_EXPERIMENT = "1"   # enable the hooks (without it the branch behaves like main)
+$env:PDC_ONLINE_DL = "zeros"       # serve a 24-byte zero GameCompletion.dat (else FILE_NOT_FOUND)
+$env:PDC_ONLINE_FRIENDS = "ok"     # fake friends enumerator handle (else X_E_FAIL)
+$env:PDC_ONLINE_TRACE = "1"        # per-frame dump of the title's online state globals
 .\out\build\win-amd64\Debug\pdc_protour.exe --title.game_root=assets --hid.mnk_mode=true --log.level=debug
 ```
 
-Then open **Xbox LIVE** in the main menu and look for `ONLINE:` lines in the log. Without
-the environment variable every hook forwards to the stock SDK implementation, so the branch
-behaves like `main`.
+Then open **Xbox LIVE** in the main menu → the Connecting dialog completes → Online Menu →
+Quick Match → Search. Look for `ONLINE:` and `ONLINE TRACE:` lines in the log. Without
+`PDC_ONLINE_EXPERIMENT` every hook forwards to the stock SDK implementation.
