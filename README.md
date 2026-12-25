@@ -28,6 +28,8 @@ For now, fully working:
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.
 
+Note that this is still on an experimental phase: if you find any bugs or have any idea - open up an issue!
+
 ## The lighting issue (and why it is fixed here)
 
 On Xenia Canary, this game has a lighting issue: characters' faces and the arena crowd are rendered almost black while unlit surfaces (dartboard, backdrop, UI) look fine.
@@ -67,7 +69,7 @@ C system      [9] pdc_protour.exe+0x00ad6837 (__imp__sub_824977A8)
 
 The XEX's statically linked MSVC CRT uses `setjmp`/`longjmp` for non-local jumps. Without
 help, the recompiled `longjmp` restores `r13–r31`, `f14–f31`, `v64–v127`, CR, LR and SP
-from the jump buffer and then `blr`s — which in recompiled code is a plain C++ `return` to
+from the jump buffer and then `blr`s which in recompiled code is a plain C++ `return` to
 its caller instead of a jump to the saved PC. The caller (`sub_82406308` →
 `sub_824976C8` → `sub_824977A8`) then continues with registers taken from the jump buffer
 (`r31 = 0`) and dereferences `r31 + 420` → the `0x1A4` fault.
@@ -196,11 +198,11 @@ without help every probe fails and the engine falls back to reading the disc fil
 unchanged (with two warning lines per asset in the log).
 
 `PdcProtourApp::OnTitleLaunch` puts a writable host folder behind the device the title
-expects — `{app.user_root}\utility_drive` mounted at `\Device\cache0` — and pre-creates
+expects — `{app.user_root}\utility_drive` mounted at `\Device\cache0` - and pre-creates
 `$cache$` (the engine treats an existing cache root as a formatted drive). On first boot
-the engine converts assets into that folder as they are used — about 47 MB just to reach
+the engine converts assets into that folder as they are used - about 47 MB just to reach
 the title/menu, ~175 MB including one loaded match (fonts, menus, sounds, both players'
-models and the venue) — and later runs read them from there. It is still the title's own
+models and the venue) - and later runs read them from there. It is still the title's own
 cache format; the recomp only provides the volume. Delete
 `out\build\win-amd64\Release\user\utility_drive` to start with a cold cache.
 
@@ -237,7 +239,7 @@ docs/screenshots/           before/after captures from the recomp
 
 - `rexglue codegen` regenerates `generated/default/` (187 source files, 0 validation errors).
 - LLDB plus the Debug PDBs (`out/build/win-amd64/Debug`) were used to map the crash stack
-  to `sub_824977A8`/`sub_8249F990` — the Debug preset writes `.pdb`s, the prebuilt Release
+  to `sub_824977A8`/`sub_8249F990` - the Debug preset writes `.pdb`s, the prebuilt Release
   binaries are stripped.
 - The menu-driving and screen-capture scripts used during development were local helpers
   and are not part of the repository; the frames they produced from the running recomp are
