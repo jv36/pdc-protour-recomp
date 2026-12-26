@@ -24,10 +24,10 @@ For now, fully working:
 - match loading, tutorial card, stage MC intro, player walk-ons, arena shots
 - gameplay view (dartboard + player) renders and plays at ~50–60 fps (vsync)
 - also tested a career mode match and it saves and works
-
-> **Online:** not implemented. The separate `online` branch holds research notes and
-> experimental hooks only — see [docs/ONLINE.md](docs/ONLINE.md). `main` stays the known-good
-> offline build.
+- online play: account sign-in, matchmaking/lobbies, full 1v1 matches (legs/sets/rematch) and
+  server-side W/L stats, via a self-hosted relay server (`server/`) and the launcher
+- launcher: account sign-in, install/update flow, display/resolution/quality/V-Sync settings,
+  and **Skip intro to main menu**
 
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.
@@ -192,6 +192,36 @@ seconds).
 
 Real Xbox controllers also work through the SDL3 and XInput HID drivers.
 
+## Launcher, online play and release package
+
+The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.0-win64.zip`,
+~70 MB). It contains **no game data**: only `PDCLauncher.exe`, the recompiled game runtime
+(`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs) and `extract-xiso`. You still need your own
+Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
+
+1. Unzip the release anywhere and run `PDCLauncher.exe`.
+2. Pick your `.iso` / `.xiso` or extracted game folder, then choose a writable install folder.
+   The launcher copies the runtime there, extracts/copies the game files to `<install>\assets`
+   once (using `extract-xiso` for images), and remembers the location in
+   `%APPDATA%\PDCProTour\launcher.json`.
+3. Create an account or sign in on the pre-filled public server
+   (`darts.joaovicente.dev:27020`), then press **Play Online** or **Play Offline**.
+4. The **Settings** tab selects display mode (borderless fullscreen / exclusive fullscreen /
+   windowed), resolution, render quality (Performance / Balanced / High / Ultra), V-Sync, and
+   **Skip intro to main menu** (skips the boot logo FMVs and auto-advances the title screen).
+5. Updates: replace the launcher/release files and press Play. The launcher refreshes changed
+   runtime binaries in the install folder automatically; `assets\` and `user\` (cache) are
+   left untouched, so game data never needs re-extracting.
+
+Online uses the title's own Xbox LIVE/XNK protocol (F000/T0/T1/T2/T3/T8/T9/TA) emulated by the
+hooks in `src/pdc_protour_hooks.cpp`, relayed through `server/pdc_server.py` (Python 3 stdlib,
+accounts/lobbies/TCP relay/W-L stats; deploy unit + README under `server/`). The server control
+port is `27020` and relay ports are `27100-27199` (no client port forwarding needed). Technical
+notes and the full protocol/reverse-engineering log are in [docs/ONLINE.md](docs/ONLINE.md).
+Build with `--title.game_root=<iso-or-assets> --hid.mnk_mode=true`; online hooks only activate
+when the launcher sets `PDC_ONLINE_EXPERIMENT=1` (plus `PDC_ONLINE_SERVER`, token/name/XUID).
+The community server domain is `darts.joaovicente.dev`; see `server/README.md` to host your own.
+
 ## The `cache:` (utility) drive
 
 The Asura engine keeps converted copies of its `.asrBE` assets on `cache:`
@@ -229,7 +259,10 @@ pdc_protour_manifest.toml   ReXGlue manifest (entrypoint, setjmp/longjmp address
 CMakeLists.txt              build script (rexglue_project + OBJECT hook library)
 CMakePresets.json           stock ReXGlue presets (win-amd64, etc.)
 src/main.cpp                PdcProtourApp: ROV/FSI lighting defaults + cache: drive mount
-src/pdc_protour_hooks.cpp   hook file (empty for now)
+src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks + skip-intro hooks
+launcher/                   PDCLauncher WPF app + PDCLauncher.Core (server client, installer, launcher)
+server/                     Python 3 online server (accounts, lobbies, TCP relay, W/L stats) + deploy files
+docs/ONLINE.md              online protocol, launcher/server notes and reverse-engineering log
 run.cmd                     launches the Release build with --hid.mnk_mode=true
 assets/                     game files extracted from your own ISO (gitignored, not shipped)
 generated/                  codegen output (gitignored, rebuilt by the build)
