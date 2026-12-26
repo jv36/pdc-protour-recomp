@@ -32,6 +32,14 @@ def cmd_new(ctx: GameContext, args) -> int:
     return 0
 
 
+def cmd_where(ctx: GameContext, args) -> int:
+    print(f"game folder : {ctx.game_dir}")
+    print(f"assets      : {ctx.assets_dir}")
+    print(f"mods folder : {ctx.mods_dir}")
+    print(f"active.txt  : {ctx.active_file()}")
+    return 0
+
+
 def cmd_mods(ctx: GameContext, args) -> int:
     mods = ctx.list_mods()
     active = ctx.read_active()
@@ -356,6 +364,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", default="my-mod")
     p.set_defaults(func=cmd_wizard)
 
+    p = sub.add_parser("where", help="show the game/assets/mods folders this toolkit uses")
+    p.set_defaults(func=cmd_where)
     p = sub.add_parser("mods", help="list mods and load order")
     p.set_defaults(func=cmd_mods)
     p = sub.add_parser("enable", help="make a mod active (highest priority)")

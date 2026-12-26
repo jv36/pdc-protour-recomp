@@ -109,6 +109,17 @@ class GameContext:
             candidates.append(Path(game_dir))
         if os.environ.get("PDC_GAME_DIR"):
             candidates.append(Path(os.environ["PDC_GAME_DIR"]))
+        # Match the launcher's active install when one is configured (e.g. C:\PDC TEST).
+        try:
+            appdata = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+            launcher_json = appdata / "PDCProTour" / "launcher.json"
+            if launcher_json.is_file():
+                cfg = json.loads(launcher_json.read_text(encoding="utf-8"))
+                install_dir = cfg.get("InstallDir") or ""
+                if install_dir:
+                    candidates.append(Path(install_dir))
+        except (OSError, ValueError, TypeError):
+            pass
         candidates.append(Path.cwd())
         # Repository root when this script lives in <repo>/tools/pdc_toolkit/project.py
         candidates.append(Path(__file__).resolve().parents[2])

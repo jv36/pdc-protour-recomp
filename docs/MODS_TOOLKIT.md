@@ -12,7 +12,9 @@ anything you create is immediately testable by launching the game.
 
 ## Quick start
 
-From the repository root (development, game data in `./assets`):
+With the launcher installed (`InstallDir` in `%APPDATA%\PDCProTour\launcher.json`, e.g.
+`C:\PDC TEST`), the toolkit defaults to that game and its `mods/` folder - the same folder
+the launcher's Mods tab manages:
 
 ```powershell
 python tools\pdcmod.py new my-mod --description "My first mod"
@@ -23,7 +25,15 @@ python tools\pdcmod.py song-180 my-mod C:\path\to\180.wav
 python tools\pdcmod.py mods
 ```
 
-From an installed release (game in `C:\PDC TEST`):
+To target the repository's own extracted assets (`C:\pdc-protour\assets` + `mods/`) for
+dev runs (`run.cmd`), pass `--game .` (or set `PDC_GAME_DIR`):
+
+```powershell
+python tools\pdcmod.py --game . new my-mod
+python tools\pdcmod.py --game . text-set my-mod S_EXHIBITION "Tournament Mode"
+```
+
+From an explicit game folder:
 
 ```powershell
 python tools\pdcmod.py --game "C:\PDC TEST" new my-mod
@@ -31,9 +41,13 @@ python tools\pdcmod.py --game "C:\PDC TEST" character-swap my-mod Taylor C_LLoyd
 ```
 
 Game detection order: `--game DIR` (folder containing `assets/default.xex`, or the assets
-folder itself), `PDC_GAME_DIR`, current directory, repository root. The default mods root
-is `<game folder>/mods`; override with `--mods-dir DIR` or `PDC_MODS_DIR`. A
-new/installed mod is activated at the top of `mods/active.txt`.
+folder itself), `PDC_GAME_DIR`, the launcher's configured `InstallDir`
+(`%APPDATA%\PDCProTour\launcher.json`, e.g. `C:\PDC TEST`), current directory, repository
+root. This means with an installed launcher setup the toolkit and the launcher's Mods tab
+both default to the same `<install>\mods` folder; pass `--game C:\pdc-protour` to target the
+repo's `assets/` and `mods/` instead. The default mods root is `<game folder>/mods`;
+override with `--mods-dir DIR` or `PDC_MODS_DIR`. A new/installed mod is activated at the
+top of `mods/active.txt`. Run `python tools\pdcmod.py where` to see the resolved paths.
 
 Prefer a guided session? Run:
 
@@ -47,6 +61,7 @@ python tools\pdcmod.py wizard
 |---|---|
 | `wizard [--name NAME]` | Interactive mod creator menu (text, character, dartboard, arena, FMV, song, 180 song). |
 | `new NAME [--description ...] [--author ...] [--no-activate]` | Create `mods/NAME/mod.json`, enable at highest priority. |
+| `where` | Print the resolved game folder, assets folder, mods folder and `active.txt`. |
 | `mods` | Show active order (`active.txt`) and inactive mods. |
 | `enable NAME` / `disable NAME` | Change `active.txt` (first line wins in-game). |
 | `info NAME` | Show manifest and files of a mod. |
