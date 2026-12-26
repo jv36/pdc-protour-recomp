@@ -731,6 +731,11 @@ u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base,
         WriteBe32(base, buffer_ptr, 1);
       }
       return kXErrorSuccess;
+    case 0x0005800E:  // XUserMuteListQuery: nobody is muted (second arg is the out value)
+      if (buffer_length >= 0x10000) {
+        WriteBe32(base, buffer_length, 0);
+      }
+      return kXErrorSuccess;
     case 0x00058035:  // XStorageBuildServerPath
       return HandleStorageBuildServerPath(base, buffer_ptr);
     case 0x00058020:  // XFriendsCreateEnumerator (sync, args: task, argument list)
@@ -808,6 +813,27 @@ void TraceOnlineState(u8* base) {
   static bool enabled = std::getenv("PDC_ONLINE_TRACE") != nullptr;
   if (!enabled) {
     return;
+  }
+  // One-time scan of the loaded title image for pointers to interesting online functions.
+  if (std::getenv("PDC_ONLINE_SCAN") != nullptr) {
+    static bool scanned = false;
+    if (!scanned) {
+      scanned = true;
+      const u32 targets[] = {0x82215460u, 0x82219860u, 0x8220DE50u, 0x8220DDD0u};
+      for (u32 addr = 0x82000000u; addr < 0x82880000u; addr += 4u) {
+        const u32 v = ReadBe32(base, addr);
+        for (u32 t : targets) {
+          if (v == t) {
+            REXLOG_INFO("ONLINE SCAN: {:#x} -> {:#x} [{}]", addr, v,
+                        HexDump(base, addr >= 0x20 ? addr - 0x10 : 0, 0x28));
+          }
+        }
+      }
+      REXLOG_INFO("ONLINE SCAN: done");
+      for (u32 a = 0x82113B00u; a < 0x82114300u; a += 0x40u) {
+        REXLOG_INFO("ONLINE TBL: {:#x}: {}", a, HexDump(base, a, 0x40));
+      }
+    }
   }
   // Experimental: force the dialog's "connection complete" gate (state 5 -> 6) to see how the
   // rest of the join state machine behaves.
