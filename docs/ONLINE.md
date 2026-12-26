@@ -91,9 +91,21 @@ Running `.tools/two_instances.ps1` longer shows the full online match boot:
   - `10` (TA, 4 B): stores the u32 at global `+36`
   - `11` (TB, 0 B), `12` (TC, 4 B), `13` (TD, 4 B → calls `sub_8233FC40`), `14` (TE, 0 B)
   The online match state machine helpers around `0x8232Dxxx`/`0x8233Fxxx` compare local and
-  remote counters (e.g. `sub_8233FBC0`). The HUD score did **not** change in the test runs
-  even after darts clearly landed on the board (and after timeout auto-throws), so the
-  score display / leg accounting is the next thing to understand in this module.
+  remote counters (e.g. `sub_8233FBC0`). An incoming `T9` reaches `sub_8232D8D8`, which reads
+  the 8-byte `(x, y)` at `0x82856664` and calls `sub_82336A00(&xy, out)` to turn it into the
+  dart-result struct for the opponent's throw.
+- **Both windows throw with real input now** (`two14`, after fixing a decimal-comma parsing
+  bug in the driver): host and guest both send `T9` frames from their own `THROW` sequences
+  (`x=0.0, y≈-0.75..-0.94, power≈90, flags 0x500000B0`), and each side receives the other's
+  darts; darts render on both screens and turns alternate normally.
+- **Open issue — score/leg accounting:** the HUD `Sets / Legs / score` (and the arena
+  scoreboard) stays at the starting value (`501`/`701`) across many complete turns on both
+  windows, even when darts visibly stick in the treble 20. The sync messages `T8`/`T9`/`TA`
+  flow and turns advance (see `T8` fields: aim x/y, own state + phase counter, opponent
+  state + phase counter, 0, dart index 1..3, turn counter), so the missing piece is how the
+  online match module turns the received `T9` results into scores / leg wins (`TC/TD/TE`
+  events never appear on the wire). This is the next thing to work out in
+  `0x8232Dxxx–0x8233Fxxx`.
 
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 
