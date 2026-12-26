@@ -5,6 +5,9 @@
 # Game data extracted from your own disc image — never commit
 /assets/
 
+# Local asset mods (game data)
+/mods/
+
 # Local tooling / reference checkouts
 /.tools/
 /.ref/
