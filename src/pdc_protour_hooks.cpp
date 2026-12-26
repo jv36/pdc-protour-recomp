@@ -809,11 +809,64 @@ void TraceOnlineState(u8* base) {
   if (!enabled) {
     return;
   }
+  // Experimental: force the dialog's "connection complete" gate (state 5 -> 6) to see how the
+  // rest of the join state machine behaves.
+  if (std::getenv("PDC_ONLINE_FORCE_CONNECT") != nullptr) {
+    const u32 ustate = ReadBe32(base, 0x826BC298);
+    const u32 join = ReadBe32(base, 0x8284F90C);
+    if (ustate == 5 && join >= 0x10000 && ReadBe32(base, join + 216) == 2) {
+      const u32 uo = ReadBe32(base, 0x8285510C);
+      if (uo >= 0x10000 && ReadBe32(base, uo + 48) == 1 && base[0x826BC1FC] == 0) {
+        WriteBe32(base, uo + 48, 4);
+        base[0x826BC1FC] = 1;
+        REXLOG_INFO("ONLINE: forced connect gate ([uobj+48]=4, uflag=1)");
+      }
+    }
+  }
+  // Fast change log of the online UI state machine and join object.
+  {
+    const u32 ustate = ReadBe32(base, 0x826BC298);
+    const u32 upend = ReadBe32(base, 0x826BC24C);
+    const u32 utgt = ReadBe32(base, 0x826BC294);
+    const u32 join = ReadBe32(base, 0x8284F90C);
+    const u32 gsel = ReadBe32(base, 0x826BC22C);
+    const u32 uo = ReadBe32(base, 0x8285510C);
+    const u32 uflag = base[0x826BC1FC];
+    u32 jstep = 0, jh = 0, g44 = 0, g8 = 0, gcount = 0, uo48 = 0;
+    if (join >= 0x10000) {
+      jstep = ReadBe32(base, join + 216);
+      jh = ReadBe32(base, join + 0);
+    }
+    if (gsel >= 0x10000) {
+      g44 = base[gsel + 44];
+      g8 = ReadBe32(base, gsel + 8);
+      gcount = ReadBe32(base, gsel + 120);
+    }
+    if (uo >= 0x10000) {
+      uo48 = ReadBe32(base, uo + 48);
+    }
+    struct LastFields {
+      u32 ustate, upend, utgt, jstep, jh, gsel, g44, g8, gcount, uo48, uflag, uo;
+      bool valid;
+    };
+    static LastFields last = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false};
+    if (!last.valid || last.ustate != ustate || last.upend != upend || last.utgt != utgt ||
+        last.jstep != jstep || last.jh != jh || last.gsel != gsel || last.g44 != g44 ||
+        last.g8 != g8 || last.gcount != gcount || last.uo48 != uo48 || last.uflag != uflag ||
+        last.uo != uo) {
+      last = {ustate, upend, utgt, jstep, jh, gsel, g44, g8, gcount, uo48, uflag, uo, true};
+      REXLOG_INFO(
+          "ONLINE CHG: ustate={} upend={} utgt={} jstep={} jh={:#x} gsel={:#x} g44={} g8={:#x} "
+          "gcount={} uo=0x{:x} uo48={} uflag={}",
+          ustate, upend, utgt, jstep, jh, gsel, g44, g8, gcount, uo, uo48, uflag);
+    }
+  }
   static u32 counter = 0;
   if ((++counter % 15) != 0) {
     return;
   }
   const u32 join = ReadBe32(base, 0x8284F90C);
+  const u32 gsel = ReadBe32(base, 0x826BC22C);
   u32 jstep = 0, jres = 0, jovr = 0, jovx = 0, j180 = 0, jh = 0, j212 = 0;
   if (join >= 0x10000) {
     jstep = ReadBe32(base, join + 216);
@@ -827,13 +880,19 @@ void TraceOnlineState(u8* base) {
   REXLOG_INFO(
       "ONLINE TRACE: conn={} prog={} b28_0={} g24={} g26={} sess={:#x} dlFin={} dlPend={} res56={:#x} "
       "ovRes={:#x} ovLen={} g0={} g1={} g2={} g3={} g4={} g5={} join={:#x} jstep={} jres={:#x} "
-      "jovr={:#x} jovx={:#x} j180={} jh={:#x} j212={:#x}",
+      "jovr={:#x} jovx={:#x} j180={} jh={:#x} j212={:#x} gsel={:#x} ustate={} utimer={} uobj={:#x} "
+      "uflag={} vt20={:#x} vt44={:#x}",
       ReadBe32(base, 0x826BB4E8), ReadBe32(base, 0x82855AE0), base[0x82855ADC], base[0x8285C85C],
       base[0x8285C85E], ReadBe32(base, 0x826CE394), base[0x826A7C24], base[0x826A7C25],
       ReadBe32(base, 0x826A7C20), ReadBe32(base, 0x826A7C04), ReadBe32(base, 0x826A7C08),
       ReadBe32(base, 0x8285C844), ReadBe32(base, 0x8285C848), ReadBe32(base, 0x8285C84C),
       ReadBe32(base, 0x8285C850), ReadBe32(base, 0x8285C854), ReadBe32(base, 0x8285C858), join,
-      jstep, jres, jovr, jovx, j180, jh, j212);
+      jstep, jres, jovr, jovx, j180, jh, j212, gsel, ReadBe32(base, 0x826BC298), [&] {
+        const u32 bits = ReadBe32(base, 0x826BC1F4);
+        float f = 0;
+        std::memcpy(&f, &bits, 4);
+        return f;
+      }(), ReadBe32(base, 0x8285510C), base[0x826BC1FC], [&] { const u32 uo = ReadBe32(base, 0x8285510C); if (uo < 0x10000) return 0u; const u32 vt = ReadBe32(base, uo); if (vt < 0x10000) return 0u; return ReadBe32(base, vt + 20); }(), [&] { const u32 uo = ReadBe32(base, 0x8285510C); if (uo < 0x10000) return 0u; const u32 vt = ReadBe32(base, uo); if (vt < 0x10000) return 0u; return ReadBe32(base, vt + 44); }());
 }
 
 REX_HOOK_RAW(__imp__XamInputGetState) {
@@ -959,4 +1018,78 @@ REX_HOOK_RAW(__imp__NetDll_XNetQosRelease) {
     return;
   }
   ForwardToSdk(kOrdinalNetDllXNetQosRelease, ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic detours into the title's online state machine (PDC_ONLINE_TRACE=1).
+// sub_XXXX is a weak alias; defining it here replaces the recompiled entry point and the
+// original body stays reachable as __imp__sub_XXXX.
+// ---------------------------------------------------------------------------
+
+REX_DETOUR(sub_82215460, void, (PPCContext& ctx, u32 a, u32 b, u32 c)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_82215460 a={:#x} b={:#x} c={:#x} lr={:#x}", a, b, c,
+                static_cast<u32>(ctx.lr));
+  }
+  original(ctx, a, b, c);
+}
+
+REX_DETOUR(sub_82215CE8, void, (PPCContext& ctx, u32 state)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: request state {} lr={:#x}", state, static_cast<u32>(ctx.lr));
+  }
+  original(ctx, state);
+}
+
+REX_DETOUR(sub_82215768, void, (PPCContext& ctx, u32 state)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: set state {} lr={:#x}", state, static_cast<u32>(ctx.lr));
+  }
+  original(ctx, state);
+}
+
+REX_DETOUR(sub_822BEFE8, void, (PPCContext& ctx, u32 obj, u32 step)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: join step {} obj={:#x} lr={:#x}", step, obj, static_cast<u32>(ctx.lr));
+  }
+  original(ctx, obj, step);
+}
+
+// Dialog-object vtable method detours (the object polled by UI state 5).
+#define TRACE_DIALOG_VF(sym)                                                                   \
+  REX_HOOK_RAW(sym) {                                                                          \
+    const u32 obj = ctx.r3.u32;                                                                \
+    const u64 a1 = ctx.r4.u64;                                                                 \
+    const u64 a2 = ctx.r5.u64;                                                                 \
+    const u64 a3 = ctx.r6.u64;                                                                 \
+    const bool trace = ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr;      \
+    __imp__##sym(ctx, base);                                                                   \
+    if (trace) {                                                                               \
+      u32 v48 = 0;                                                                             \
+      if (obj >= 0x10000) {                                                                    \
+        v48 = ReadBe32(base, obj + 48);                                                        \
+      }                                                                                        \
+      REXLOG_INFO("ONLINE VF: " #sym " obj={:#x} a1={:#x} a2={:#x} a3={:#x} ret={:#x} v48={}", \
+                  obj, a1, a2, a3, ctx.r3.u32, v48);                                           \
+    }                                                                                          \
+  }
+
+TRACE_DIALOG_VF(sub_8220DCF0)
+TRACE_DIALOG_VF(sub_8220DD50)
+TRACE_DIALOG_VF(sub_8220DD88)
+TRACE_DIALOG_VF(sub_8220DDF8)
+TRACE_DIALOG_VF(sub_8220DE90)
+TRACE_DIALOG_VF(sub_8220DEF0)
+TRACE_DIALOG_VF(sub_8220DF40)
+TRACE_DIALOG_VF(sub_8220DF50)
+TRACE_DIALOG_VF(sub_8220DFD0)
+TRACE_DIALOG_VF(sub_8220E068)
+TRACE_DIALOG_VF(sub_8220E108)
+
+REX_HOOK_RAW(sub_82219860) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_82219860 r3={} r4={:#x} r5={:#x} lr={:#x}", ctx.r3.u32, ctx.r4.u32,
+                ctx.r5.u32, static_cast<u32>(ctx.lr));
+  }
+  __imp__sub_82219860(ctx, base);
 }

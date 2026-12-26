@@ -51,6 +51,56 @@ online menu:
      (`0xB001A`, step 3), `0xB0014` (step 5), `XSessionStart` (`0xB0015`, step 7) or
      `0xB0011` (step 9) follow. The step map and the per-frame `ONLINE TRACE` globals are
      documented in the hook source.
+9. **Join-state-machine tracing** (with `REX_HOOK_RAW` / `REX_DETOUR` overrides of recompiled
+   `sub_XXXX` functions — every generated function is a weak alias over `__imp__sub_XXXX`, so
+   host hooks can wrap the title's own functions):
+   - After the search result: `set state 4` (`sub_82214BB8`); `join step 1` (`sub_822BEFE8`
+     with step 1, from `sub_822BCF48`) → **XSessionCreate** `0xB0010`; tick `sub_822BF208` →
+     `join step 2`; `sub_822160E0` (dialog state 4) configures the dialog object
+     (`sub_8220DA40`, vtable `0x820EDF78`) and sets **dialog state 5**
+     (*"Connecting to game 1/1…"*).
+   - Dialog state 5 stays while the dialog object's `[obj+48] != 4` and `uflag` (`0x826BC1FC`)
+     is 0. It leaves to state 6 early only if `vtable+0x14(obj) == 2` (i.e. `[obj+48] == 4`)
+     **and** `uflag != 0`; otherwise after ~21 s `sub_82219860` calls `sub_82215CE8(11)`,
+     which is the cancel/teardown path (`set state 18` → `set state 0` → `XSessionDelete`
+     `0xB0011` plus a fresh `XSessionSearchEx`), and the dialog says *"The connection to the
+     game timed out / Refreshing games"*.
+   - `uflag` is set to 1 only by the online event handler `sub_82215460` (referenced from XEX
+     data, never reached here; it inspects event codes 40 / 232). The dialog object's
+     `[obj+48]` stays 1 and no dialog vtable method runs while waiting (all detoured in
+     `TRACE_DIALOG_VF`). So the missing piece is whatever sets `[obj+48]=4` / calls
+     `sub_82215460` — the XOnline/XSession "connected" event the title waits for.
+   - After that gate the state machine continues: state 6 (`sub_822BC3E0`: copies the session id
+     from join obj+136 into the selected game) → state 2 (`sub_82215F80`) → state 11
+     (`sub_82216748`) → `sub_822BC4C8` → `sub_822BEFE8(obj,3)` = **XSessionArbitrationRegister
+     `0xB001A`** → `0xB0014` / `0xB0015` (XSessionStart/End) → `0xB0011`; `sub_822BEB98` uses
+     `XSessionMigrateHost` `0xB001E`.
+10. **Create Private Match** is invite-driven: it opens a *Private Match* screen ("Please
+    invite a friend and remain on this screen while they accept your invitation…") and polls
+    XLIVEBASE `0x5800E` (XUserMuteListQuery); no session is created until an invitation is
+    sent/accepted (`0x50002` XInviteSend, `XInviteGetAcceptedInfo` `0x58023` …).
+
+## Other static-recompilation projects with LIVE/session implementations
+
+- `yassinsolim/aw-recomp` — `runtime/kernel/xam.cpp`: XAM/XGI handling for a recompiled CoD
+  title: `XgiSessionCreate` (fills host XSESSION_INFO, key, nonce), `JoinRemote`/`LeaveRemote`,
+  `SessionDelete`, `SessionStart`/`End`, `SessionModify`, `SessionSearch` from a session
+  service, `MigrateHost`; XLiveBase storage on disk; `XNetQosLookup` filling `XNQOS`;
+  overlapped completion semantics.
+- `kitaaaaaa/Oratan-recomp` `sdk-patches/0007-system-link.patch`, `0008-lan-live.patch`,
+  `0009-live-party.patch` — ReXGlue SDK patches: a LAN session directory over UDP 3076
+  (`rex/system/lan_sessions.h`) answering `XSessionSearch`/`SearchEx`/`SearchByID`, host
+  `XSessionCreate` info, `XNetXnAddrToInAddr` routing, Live notifications
+  (`XN_LIVE_CONNECTIONCHANGED`, `XN_LIVE_LINK_STATE_CHANGED`) posted to
+  `XamNotifyCreateListener` clients, party and invites (`XamParty*`, `XInviteGetAcceptedInfo`),
+  `XamShow*UI` stubs that close at once.
+- `Dyotson/RecompiledHaloReach` — ReXGlue title with a self-hosted "Reach Live" server
+  (matchmaking, invites, System Link over the internet).
+- `PaulCombal/mw2-recompiled` — `docs/multiplayer.md`: XSESSION_INFO 60-byte layout,
+  `XSessionCreate` / search through `XMsgStartIORequest`, live vs system-link session ids.
+- `SolarCookies/RexLiveless` — drop-in Guide for ReXGlue recompilations replacing XAM/XGI/XNet
+  for sign-in, friends, invites and sessions against a self-hosted server.
+- `wivi514/XenonLive` (XenonRecomp), `sp00nznet/xlive` (relay + client library).
 
 ## What "online" is in this game
 
@@ -158,7 +208,8 @@ $env:PDC_ONLINE_EXPERIMENT = "1"   # enable the hooks (without it the branch beh
 $env:PDC_ONLINE_DL = "zeros"       # serve a 24-byte zero GameCompletion.dat (else FILE_NOT_FOUND)
 $env:PDC_ONLINE_FRIENDS = "ok"     # fake friends enumerator handle (else X_E_FAIL)
 $env:PDC_ONLINE_SEARCH = "fake"    # return one synthetic session from XSessionSearchEx
-$env:PDC_ONLINE_TRACE = "1"        # per-frame dump of the title's online state globals
+$env:PDC_ONLINE_TRACE = "1"        # per-frame dump + state-machine / dialog-method detour logs
+$env:PDC_ONLINE_FORCE_CONNECT = "1" # experimental: force the "connected" gate ([uobj+48]=4, uflag=1)
 .\out\build\win-amd64\Debug\pdc_protour.exe --title.game_root=assets --hid.mnk_mode=true --log.level=debug
 ```
 
