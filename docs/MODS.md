@@ -168,6 +168,15 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
    over `board_eclipse_prolg{,_nrm,_rel}.tga` inside `Envs/env_03.xbox360` and overlaying
    the raw env file changes the in-arena board to the practice/trainer look
    (`.tools/modboard3/g_057,1s.png`; baseline `.tools/modchar/g_059,1s.png`).
+4. **180 song (feature hook)**: `pdc_protour_hooks.cpp` now contains an experimental
+   host-side music player. `PDC_180_SONG=<pcm wav>` loads any 8/16-bit PCM or 32-bit float
+   WAV (resampled to 48 kHz stereo) and mixes it into the title's own audio frames in a
+   `__imp__XAudioSubmitRenderDriverFrame` hook; `TrackDartFor180` counts consecutive
+   treble-20 darts by the same player in the `sub_82382AD0` scoring detour and starts the
+   song on the third one (180). `PDC_180_TEST=1` forces every dart to treble 20 for
+   testing. Verified in a run: `audio submit hook active (forward=true)`,
+   `180 detected (player 0)`, `loaded ... (96000 stereo frames)`, `playing ...`. This
+   bypasses XMA2 entirely for custom music; launcher UI/exposed setting still to do.
 
 ## What is feasible for the roadmap
 
@@ -179,7 +188,7 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 | New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
 | Updated dartboard | Yes | Replace the three board DDS payloads (and/or `Board_Pro` model) in env files, `Frontend.xbox360`, or `Darts/Board_Trainer.asrBE`. Verified. |
 | New walkout songs | Partly | `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable; swapping an existing XMA2 track/entry works entirely with asset edits. Truly new audio needs an XMA2 encoder (Xbox tool) because the title decodes XMA2. Custom slots 1-8 already exist. |
-| 180 song / 180 celebration | Needs feature hook | No shipped 180 music. Feasible feature: hook the per-dart scoring path (`sub_82382AD0`/`sub_8237E6C0`, already used by the online test hooks), detect a 180 in a turn (or a scoreboard 180 event), and play a custom PCM track. `XAudioSubmitRenderDriverFrame` (called every audio frame with 6ch float 256-sample frames at 48 kHz) can mix host-side PCM in a hook without touching XMA assets, or XMA2-encode into the sound banks. |
+| 180 song / 180 celebration | Yes (prototype) | No shipped 180 music. Implemented in hooks: per-dart scoring detour (`sub_82382AD0`) detects three consecutive treble-20 darts by one player and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (`PDC_180_SONG`, 48 kHz stereo) into the 6-channel float output frame. `PDC_180_TEST=1` forces T20 for tests. See proof of concept 4. |
 | New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
 
 ### Caveats / open questions
