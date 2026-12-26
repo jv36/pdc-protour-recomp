@@ -127,19 +127,38 @@ Running `.tools/two_instances.ps1` longer shows the full online match boot:
       calls `sub_8237A100([obj+32])`, which increments the winner's leg counter
       (`0x82853494 + 4*winner`, sets at `0x8285348C` for "player 4") and calls
       `sub_82379E08()`.
-  - **Leg transition verified (`two23`)**: in a 501 double-in match, the host checked out with
-    D20 (`rem=40→0`, `obj46=1`); `sub_8237A100(0)` fired on **both** host and guest
-    (`ONLINE LEG: winner=0 legs=[1,0] sets=[0,0]`), the HUD switched to
+  - **Leg/set transition verified (`two23`, `two27`)**: in a 501 double-in match, the host
+    checked out with D20 (`rem=40→0`, `obj46=1`); `sub_8237A100(0)` fired on **both** host and
+    guest (`ONLINE LEG: winner=0 legs=[1,0] sets=[0,0]`), the HUD switched to
     `Sets 0 / Legs 1`, and leg 2 started automatically on both sides with scores reset to
     501 and the double-in flag re-armed (guest threw first in leg 2). All darts stayed in
-    sync between host and guest logs through both legs.
+    sync between host and guest logs through the legs. When the leg count reached the match
+    setting (3 legs of a 5-leg set in `two27`), both sides logged
+    `legs=[0,0] sets=[1,0]` — legs reset, set awarded, next set started, still in sync.
+  - **Match end (`two26`)**: `winner=0 legs=[3,0] sets=[1,0] end=1` on both host and guest
+    (0x82853241 match-over flag set; the title then wrote achievements 4 and 26 via XGI
+    `XUserWriteAchievements` 0xB0008). Right after that both processes hit the CRT abort
+    dialog: post-match the title calls XGI `0xB0025` **XSessionWriteStats** with a 24-byte
+    8-byte-aligned struct (`obj_ptr, pad, xuid, num_views, views_ptr`) and `buffer_length=24`,
+    while the stock SDK handler asserts `buffer_length == 20` (packed(4) layout) and aborts.
+    Fixed by accepting XGI `0xB0025`/`0xB0026` (**XSessionWriteStats/XSessionFlushStats**)
+    in the `XMsgStartIORequest[Ex]` hooks (log args, complete the overlapped with success,
+    return `X_E_SUCCESS`).
+  - **Test-only hit override**: `PDC_ONLINE_TEST_PLAY=<mode>` rewrites the dart's hit byte
+    before `sub_82382AD0` (checkout-aware strategy; `host0` makes player 1 score 0 so the
+    host wins every leg; `host0fast` also forces 1 set of best-of-3 legs). This makes the
+    HUD score jump by the simulated target (e.g. a dart that visibly lands in single 20 can
+    be counted as treble 20 = 60) — it is **only** for automating leg/set/match-end tests,
+    never set in normal play. Without it the hit byte from `sub_82336A00` is used as-is and
+    matches the dart position (verified natural runs `two15`/`two20`: single 20 = −20 on
+    both screens).
   - Diagnostics added: `PDC_ONLINE_SCAN_SCORE=1` (VirtualQuery-guarded scan of committed
     writable memory for 301/501/701 u32/f32 candidates, then logs every change),
     `PDC_ONLINE_DUMP_VT=1` (dumps the match/throw vtables and ring geometry constants),
     `ONLINE DART:` trace in the `sub_82382AD0` detour, `ONLINE LEG:` trace in the
-    `sub_8237A100` detour, and `PDC_ONLINE_TEST_PLAY=1` (test-only: overrides the dart hit
-    byte to a checkout-aware target so scripted throws can open double-in and finish legs —
-    used to verify leg/set/match flow).
+    `sub_8237A100` detour (legs/sets/leg#/target/end globals), and the test-play override
+    above. `two_instances.ps1` also accepts `THROW:<count>:<pullMs>` to vary the pull-back
+    hold time (for natural aim/ring calibration runs).
 
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 

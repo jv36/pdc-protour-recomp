@@ -934,6 +934,27 @@ void HandleXgiSessionDelete(u8* base, u32 buffer_ptr) {
   REXLOG_INFO("ONLINE: XGI XSessionDelete: removed session directory {}", path);
 }
 
+// XGI 0xB0025 XSessionWriteStats / 0xB0026 XSessionFlushStats: the title sends a 24-byte
+// 8-byte-aligned struct { u32 session_obj; u32 pad; u64 xuid; u32 num_views; u32 views_ptr }
+// with buffer_length=24. The stock SDK handler asserts buffer_length == 20 (packed(4) layout),
+// which aborts the process right after a match ends. Accept the message synchronously (the
+// stock handler just returns X_E_SUCCESS too).
+bool IsXgiSessionStatsMsg(u32 message) {
+  return message == 0x000B0025 || message == 0x000B0026;
+}
+
+void LogXgiSessionStatsMsg(u8* base, u32 message, u32 buffer_ptr, u32 buffer_length) {
+  if (!std::getenv("PDC_ONLINE_TRACE") || buffer_ptr < 0x10000) {
+    REXLOG_INFO("ONLINE: XGI session-stats msg=0x{:08X} len={} buf={:#x}", message, buffer_length,
+                buffer_ptr);
+    return;
+  }
+  REXLOG_INFO(
+      "ONLINE: XGI session-stats msg=0x{:08X} len={} obj={:#x} xuid={:#x} num_views={} views_ptr={:#x}",
+      message, buffer_length, ReadBe32(base, buffer_ptr), ReadBe64(base, buffer_ptr + 8),
+      ReadBe32(base, buffer_ptr + 16), ReadBe32(base, buffer_ptr + 20));
+}
+
 void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   if (buffer_ptr < 0x10000) {
     return;
@@ -1431,6 +1452,14 @@ REX_HOOK_RAW(__imp__XMsgStartIORequest) {
   if (ExperimentEnabled() && app == kXgiAppId && std::getenv("PDC_ONLINE_TRACE")) {
     LogXgiMessage(base, message, buffer_ptr);
   }
+  if (ExperimentEnabled() && app == kXgiAppId && IsXgiSessionStatsMsg(message)) {
+    LogXgiSessionStatsMsg(base, message, buffer_ptr, buffer_length);
+    if (overlapped_ptr) {
+      CompleteOverlapped(ctx, base, overlapped_ptr, 0, 0, 0);
+    }
+    ctx.r3.u64 = 0;
+    return;
+  }
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
     REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
     u32 extended_error = 0;
@@ -1479,6 +1508,14 @@ REX_HOOK_RAW(__imp__XMsgStartIORequestEx) {
   }
   if (ExperimentEnabled() && app == kXgiAppId && std::getenv("PDC_ONLINE_TRACE")) {
     LogXgiMessage(base, message, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && IsXgiSessionStatsMsg(message)) {
+    LogXgiSessionStatsMsg(base, message, buffer_ptr, buffer_length);
+    if (overlapped_ptr) {
+      CompleteOverlapped(ctx, base, overlapped_ptr, 0, 0, 0);
+    }
+    ctx.r3.u64 = 0;
+    return;
   }
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
     REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
@@ -2085,15 +2122,30 @@ REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
     if (player < 4) {
       rem0 = ReadBe32(base, obj + 152 + 12 * player);
       flag0 = base[obj + 160 + 12 * player];
-      if (std::getenv("PDC_ONLINE_TEST_PLAY") != nullptr && rem0 > 0 && rem0 <= 1000) {
+      const char* play = std::getenv("PDC_ONLINE_TEST_PLAY");
+      const bool host0_mode =
+          play != nullptr && (std::strcmp(play, "host0") == 0 || std::strcmp(play, "host0fast") == 0);
+      if (play != nullptr && std::strcmp(play, "host0fast") == 0) {
+        // Test-only: shorten the match to 1 set of best-of-3 legs (first to 2) so an automated
+        // run reaches the set/match-end flow quickly. [0x828534BC]=sets, [0x828534B4]=legs/set.
+        WriteBe32(base, 0x828534BC, 1);
+        WriteBe32(base, 0x828534B4, 3);
+      }
+      if (play != nullptr && rem0 > 0 && rem0 <= 1000) {
         u32 hit = orig_hit;
-        if (rem0 <= 40 && (rem0 & 1) == 0) {
+        if (host0_mode && player != 0) {
+          hit = 0;  // player 1 never scores, host wins every leg
+        } else if (rem0 <= 40 && (rem0 & 1) == 0) {
           const u32 v = rem0 / 2;  // checkout: double v
           if (v >= 1 && v <= 20) hit = (v << 2) | 2;
         } else if (flag0 != 0) {
           hit = (rem0 > 40) ? ((20u << 2) | 2) : (1u << 2);  // double 20 opens double-in
+        } else if (rem0 == 121) {
+          hit = (20u << 2);  // treble 20 -> 61
+        } else if (rem0 == 61) {
+          hit = (7u << 2) | 1;  // treble 7 (21) -> 40
         } else if (rem0 & 1) {
-          hit = (1u << 2);  // single 1 -> leave an even number
+          hit = (rem0 > 121) ? ((20u << 2) | 1) : (1u << 2);  // T20 while high, else single 1
         } else if (rem0 > 60) {
           hit = (20u << 2) | 1;  // treble 20 = 60
         } else {
@@ -2124,6 +2176,6 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
     REXLOG_INFO("ONLINE LEG: winner={} legs=[{},{}] sets=[{},{}] sets4={} leg#={} target={} end={}",
                 winner, ReadBe32(base, 0x82853494), ReadBe32(base, 0x82853498),
                 ReadBe32(base, 0x828534A4), ReadBe32(base, 0x828534A8), ReadBe32(base, 0x8285348C),
-                ReadBe32(base, 0x828534E0), ReadBe32(base, 0x828534DC), base[0x82853241]);
+                ReadBe32(base, 0x828534C0), ReadBe32(base, 0x828534BC), base[0x82853241]);
   }
 }
