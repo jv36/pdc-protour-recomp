@@ -87,6 +87,21 @@
                     </Grid>
                 </StackPanel>
 
+                <!-- game files setup panel -->
+                <StackPanel x:Name="SetupPanel" Visibility="Collapsed">
+                    <TextBlock Text="Game files" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,8"/>
+                    <TextBlock FontSize="12.5" Foreground="#3A3A3A" TextWrapping="Wrap" Margin="0,0,0,14"
+                               Text="Choose your Xbox 360 disc image (.iso) or an extracted game folder containing default.xex. Nothing is copied — the path is only remembered, so updates never touch it."/>
+                    <Button x:Name="ChooseIsoButton" Content="Choose ISO…" Style="{StaticResource BaseButton}"
+                            Margin="0,0,0,12" Click="ChooseIsoButton_Click"/>
+                    <Button x:Name="ChooseFolderButton" Content="Choose extracted folder…" Style="{StaticResource BaseButton}"
+                            Click="ChooseFolderButton_Click"/>
+                    <Button x:Name="SetupBackButton" Content="Back" Style="{StaticResource LinkButton}"
+                            HorizontalAlignment="Left" Margin="2,14,0,0" Visibility="Collapsed"
+                            Click="SetupBackButton_Click"/>
+                </StackPanel>
+
                 <!-- signed-in panel -->
                 <StackPanel x:Name="AccountPanel" Visibility="Collapsed">
                     <TextBlock Text="Signed in as" FontSize="16" Foreground="{StaticResource Ink}"/>
@@ -117,8 +132,16 @@
             </Grid>
         </Border>
 
-        <!-- status (only visible when there is something to say) -->
-        <TextBlock x:Name="StatusText" Grid.Row="3" Foreground="{StaticResource Muted}" FontSize="12"
-                   Margin="2,10,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+        <!-- footer: game files link + status (shown only when there is something to say) -->
+        <Grid Grid.Row="4" Margin="2,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button Grid.Column="0" x:Name="GameFilesButton" Content="Game files…" Style="{StaticResource LinkButton}"
+                    VerticalAlignment="Top" Click="GameFilesButton_Click"/>
+            <TextBlock Grid.Column="1" x:Name="StatusText" Foreground="{StaticResource Muted}" FontSize="12"
+                       Margin="14,0,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+        </Grid>
     </Grid>
 </Window>

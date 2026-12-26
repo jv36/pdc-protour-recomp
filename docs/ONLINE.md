@@ -280,6 +280,26 @@ Components added:
   against the server (login OK, token login OK, wrong password / duplicate name errors) and
   the WPF window renders (screenshot checked). Announce/join UI clicking was not automated;
   the Play path is the same env setup verified in `two34`.
+- **Game files setup + direct ISO boot**: ReXGlue's `--title.game_root` accepts a GDFX disc
+  image directly (no extraction needed). Verified: created an xiso from `assets/` with
+  `extract-xiso -c assets testassets.iso` and booted
+  `out\build\win-amd64\Release\pdc_protour.exe --title.game_root=<testassets.iso>` to the
+  title screen (`Press A to Start`), and via `GameLauncher.LaunchOffline(..., isoPath)` from
+  the launcher Core.
+  - `GameData.Validate(path)` accepts either an `.iso` (validates the
+    `MICROSOFT*XBOX*MEDIA` GDFX magic, parses the root directory table for `default.xex`,
+    checks the `XEX2` header and warns if the XEX size differs from the EU 7,417,856 bytes) or
+    an extracted folder (accepts `<dir>` or `<dir>\assets`, checks `default.xex` / `XEX2`).
+  - First run with no game data shows a **Game files** card: *Choose ISO…* / *Choose
+    extracted folder…*. The chosen path is stored in `%APPDATA%\PDCProTour\launcher.json` as
+    `GameDataDir`; nothing is copied (ISO stays where it is), so launcher/game updates never
+    require re-selecting or re-extracting game files. A `Game files…` link at the bottom
+    reopens the card later. Dev fallback: repo `assets/` is auto-detected when running the
+    launcher from the repo (`PDC_GAME_DATA_DIR` env overrides for tests/portable setups).
+  - `GameLauncher` now prefers `<launcherDir>\game\pdc_protour.exe` then
+    `<launcherDir>\pdc_protour.exe` (release layout), then the repo `out\build\...` dev
+    layout; starts the game with working directory = exe dir and
+    `--title.game_root="<iso-or-assets-path>" --hid.mnk_mode=true`.
 
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 

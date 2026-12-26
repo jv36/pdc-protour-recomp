@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using Microsoft.Win32;
 using PDCLauncher.Core;
 
 namespace PDCLauncher;
@@ -9,6 +10,8 @@ public partial class MainWindow : Window
     private LauncherSettings _settings = new();
     private string _token = "";
     private AccountInfo? _account;
+    private string? _gameDataPath;
+    private bool _editingGameFiles;
 
     public MainWindow()
     {
@@ -21,6 +24,7 @@ public partial class MainWindow : Window
         LoginButton.IsEnabled = RegisterButton.IsEnabled = !busy;
         PlayButton.IsEnabled = PlayOfflineButton.IsEnabled = RefreshButton.IsEnabled = LogoutButton.IsEnabled = !busy;
         ServerBox.IsEnabled = UserBox.IsEnabled = PassBox.IsEnabled = !busy;
+        ChooseIsoButton.IsEnabled = ChooseFolderButton.IsEnabled = !busy;
     }
 
     private void SetStatus(string text)
@@ -34,6 +38,8 @@ public partial class MainWindow : Window
         _settings = LauncherSettings.Load();
         ServerBox.Text = _settings.Server;
         UserBox.Text = _settings.LastUser;
+        _gameDataPath = GameData.Resolve(_settings.GameDataDir);
+
         if (!string.IsNullOrEmpty(_settings.Token))
         {
             SetBusy(true);
@@ -41,7 +47,8 @@ public partial class MainWindow : Window
             {
                 var client = new ServerClient(_settings.Server);
                 var res = await client.TokenLoginAsync(_settings.Token);
-                ShowAccount(res.Token, res.Account);
+                _token = res.Token;
+                _account = res.Account;
             }
             catch
             {
@@ -53,7 +60,35 @@ public partial class MainWindow : Window
                 SetBusy(false);
             }
         }
+        ApplyView();
+        if (_gameDataPath == null) return;
         if (_account == null) PassBox.Focus();
+    }
+
+    private void ApplyView(string status = "")
+    {
+        SetupPanel.Visibility = LoginPanel.Visibility = AccountPanel.Visibility = Visibility.Collapsed;
+        if (_gameDataPath == null || _editingGameFiles)
+        {
+            SetupPanel.Visibility = Visibility.Visible;
+            SetupBackButton.Visibility = _gameDataPath != null ? Visibility.Visible : Visibility.Collapsed;
+            GameFilesButton.Visibility = Visibility.Collapsed;
+            SetStatus(status);
+            return;
+        }
+        GameFilesButton.Visibility = Visibility.Visible;
+        if (_account != null)
+        {
+            NameText.Text = _account.Name;
+            RecordText.Text = $"{_account.Wins}W / {_account.Losses}L";
+            AccountPanel.Visibility = Visibility.Visible;
+            GameFilesButton.Content = "Game files…";
+        }
+        else
+        {
+            LoginPanel.Visibility = Visibility.Visible;
+        }
+        SetStatus(status);
     }
 
     private ServerClient CurrentClient() => new(ServerBox.Text.Trim());
@@ -66,13 +101,9 @@ public partial class MainWindow : Window
         _settings.LastUser = account.Name;
         _settings.Token = token;
         _settings.Save();
-
-        NameText.Text = account.Name;
-        RecordText.Text = $"{account.Wins}W / {account.Losses}L";
-        LoginPanel.Visibility = Visibility.Collapsed;
-        AccountPanel.Visibility = Visibility.Visible;
+        _editingGameFiles = false;
         PassBox.Clear();
-        SetStatus("");
+        ApplyView();
     }
 
     private void ShowLogin(string status)
@@ -81,9 +112,24 @@ public partial class MainWindow : Window
         _account = null;
         _settings.Token = "";
         _settings.Save();
-        AccountPanel.Visibility = Visibility.Collapsed;
-        LoginPanel.Visibility = Visibility.Visible;
-        SetStatus(status);
+        _editingGameFiles = false;
+        ApplyView(status);
+    }
+
+    private void AcceptGameData(string path)
+    {
+        var res = GameData.Validate(path);
+        if (!res.Ok)
+        {
+            SetStatus(res.Message);
+            return;
+        }
+        _settings.GameDataDir = res.Path;
+        _settings.Save();
+        _gameDataPath = res.Path;
+        _editingGameFiles = false;
+        ApplyView(res.Warning ? res.Message : "");
+        if (_account == null) PassBox.Focus();
     }
 
     private async Task AuthAsync(bool register)
@@ -119,6 +165,37 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ChooseIsoButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Select your PDC World Championship Darts: Pro Tour Xbox 360 image",
+            Filter = "Xbox 360 disc image (*.iso)|*.iso|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) == true) AcceptGameData(dlg.FileName);
+    }
+
+    private void ChooseFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "Select the extracted game folder (contains default.xex)",
+        };
+        if (dlg.ShowDialog(this) == true) AcceptGameData(dlg.FolderName);
+    }
+
+    private void SetupBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        _editingGameFiles = false;
+        ApplyView();
+    }
+
+    private void GameFilesButton_Click(object sender, RoutedEventArgs e)
+    {
+        _editingGameFiles = true;
+        ApplyView();
+    }
+
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) => DragMove();
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
@@ -140,9 +217,7 @@ public partial class MainWindow : Window
         {
             var acc = await CurrentClient().RefreshAccountAsync(_token);
             _account = acc;
-            NameText.Text = acc.Name;
-            RecordText.Text = $"{acc.Wins}W / {acc.Losses}L";
-            SetStatus("");
+            ApplyView();
         }
         catch (ServerException ex)
         {
@@ -159,11 +234,12 @@ public partial class MainWindow : Window
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
         if (_account == null) return;
+        if (_gameDataPath == null) { _editingGameFiles = true; ApplyView(); return; }
         try
         {
             _settings.Server = ServerBox.Text.Trim();
             _settings.Save();
-            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _settings.GameExe);
+            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _settings.GameExe, _gameDataPath);
             SetStatus(proc != null ? $"Launching game as {_account.Name}..." : "Could not launch game.");
         }
         catch (Exception ex)
@@ -174,9 +250,10 @@ public partial class MainWindow : Window
 
     private void PlayOfflineButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_gameDataPath == null) { _editingGameFiles = true; ApplyView(); return; }
         try
         {
-            var proc = GameLauncher.LaunchOffline(_settings.GameExe);
+            var proc = GameLauncher.LaunchOffline(_settings.GameExe, _gameDataPath);
             SetStatus(proc != null ? "Launching game offline..." : "Could not launch game.");
         }
         catch (Exception ex)
