@@ -39,6 +39,12 @@ instances side by side (`.tools/two_instances.ps1`):
   two windows are *Host* and *Guest* instead of the same player. The title builds its 232-byte
   player descriptor in `sub_82212070` + `sub_8221A708` (XUID, XNADDR from
   `XNetGetTitleXnAddr`, NAT type via `0x58006`, gamertag from `sub_823BD058`/global string).
+  `XamUserGetSigninInfo` must fill `X_USER_SIGNIN_INFO` exactly as the SDK defines it:
+  `xuid` (8 bytes), `unk08`, `signin_state` at +12, `unk10`, `unk14`, and `name` as a **narrow
+  16-byte ASCII string at +24** — not UTF-16. Writing wide chars there overflowed the caller's
+  40-byte stack struct into its saved `r28` (seen as guest read `0x0064F9CF` in `sub_822B9BF0`
+  for a 13-char name) and crashed the title→main-menu transition during sign-in-change
+  handling (`sub_822B5318` → `sub_822B5430` → `sub_822B7AF8` → `sub_822B7CF8` → `XamUserGetSigninInfo`).
 - **Observed result**: Host (Create Private Match) and Guest (Quick Match → Search) both show
   *Match Settings* listing **Host** and **Guest** with "The match will start in 60 seconds"
   countdown and "When both players are ready the match will start immediately".

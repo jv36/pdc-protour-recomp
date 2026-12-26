@@ -1921,7 +1921,13 @@ REX_HOOK_RAW(__imp__XamUserGetSigninInfo) {
   }
   WriteBe64(base, info_ptr, PlayerXuid());
   WriteBe32(base, info_ptr + 12, kSignedInToLive);
-  WriteGuestWide(base, info_ptr + 24, PlayerName(), 16);
+  // X_USER_SIGNIN_INFO::name is a narrow 16-byte string at offset 24 (not UTF-16).
+  const std::string& name = PlayerName();
+  const u32 n = name.size() < 15 ? static_cast<u32>(name.size()) : 15u;
+  for (u32 i = 0; i < n; ++i) {
+    base[info_ptr + 24 + i] = static_cast<u8>(name[i]);
+  }
+  base[info_ptr + 24 + n] = 0;
   ctx.r3.u64 = kXErrorSuccess;
 }
 
