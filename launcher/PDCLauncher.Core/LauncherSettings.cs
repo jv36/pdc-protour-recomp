@@ -6,6 +6,7 @@ public sealed class LauncherSettings
 {
     public string Server { get; set; } = "darts.joaovicente.dev:27020";
     public string GameExe { get; set; } = "";
+    public string InstallDir { get; set; } = "";
     public string GameDataDir { get; set; } = "";
     public string Token { get; set; } = "";
     public string LastUser { get; set; } = "";

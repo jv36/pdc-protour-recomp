@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Input;
 using Microsoft.Win32;
@@ -10,6 +11,7 @@ public partial class MainWindow : Window
     private LauncherSettings _settings = new();
     private string _token = "";
     private AccountInfo? _account;
+    private string? _gameExe;
     private string? _gameDataPath;
     private bool _editingGameFiles;
 
@@ -24,7 +26,7 @@ public partial class MainWindow : Window
         LoginButton.IsEnabled = RegisterButton.IsEnabled = !busy;
         PlayButton.IsEnabled = PlayOfflineButton.IsEnabled = RefreshButton.IsEnabled = LogoutButton.IsEnabled = !busy;
         ServerBox.IsEnabled = UserBox.IsEnabled = PassBox.IsEnabled = !busy;
-        ChooseIsoButton.IsEnabled = ChooseFolderButton.IsEnabled = !busy;
+        ChooseIsoButton.IsEnabled = ChooseFolderButton.IsEnabled = SetupBackButton.IsEnabled = !busy;
     }
 
     private void SetStatus(string text)
@@ -33,12 +35,19 @@ public partial class MainWindow : Window
         StatusText.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private void RefreshGameState()
+    {
+        var (exe, data) = GameInstaller.Resolve(_settings);
+        _gameExe = exe;
+        _gameDataPath = data;
+    }
+
     private async Task InitializeAsync()
     {
         _settings = LauncherSettings.Load();
         ServerBox.Text = _settings.Server;
         UserBox.Text = _settings.LastUser;
-        _gameDataPath = GameData.Resolve(_settings.GameDataDir);
+        RefreshGameState();
 
         if (!string.IsNullOrEmpty(_settings.Token))
         {
@@ -82,11 +91,12 @@ public partial class MainWindow : Window
             NameText.Text = _account.Name;
             RecordText.Text = $"{_account.Wins}W / {_account.Losses}L";
             AccountPanel.Visibility = Visibility.Visible;
-            GameFilesButton.Content = "Game files…";
+            GameFilesButton.Content = "Install location…";
         }
         else
         {
             LoginPanel.Visibility = Visibility.Visible;
+            GameFilesButton.Content = "Game files…";
         }
         SetStatus(status);
     }
@@ -116,20 +126,53 @@ public partial class MainWindow : Window
         ApplyView(status);
     }
 
-    private void AcceptGameData(string path)
+    private async Task PickInstallAndInstallAsync(string source)
     {
-        var res = GameData.Validate(path);
-        if (!res.Ok)
+        var check = GameData.Validate(source);
+        if (!check.Ok)
         {
-            SetStatus(res.Message);
+            SetStatus(check.Message);
             return;
         }
-        _settings.GameDataDir = res.Path;
-        _settings.Save();
-        _gameDataPath = res.Path;
-        _editingGameFiles = false;
-        ApplyView(res.Warning ? res.Message : "");
-        if (_account == null) PassBox.Focus();
+        var initial = Directory.Exists(_settings.InstallDir)
+            ? _settings.InstallDir
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var dlg = new OpenFolderDialog
+        {
+            Title = "Where do you want to install the game?",
+            InitialDirectory = initial,
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var installDir = Path.GetFullPath(dlg.FolderName);
+        if (string.Equals(installDir.TrimEnd('\\'), Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            SetStatus("Please pick a separate folder for the game install.");
+            return;
+        }
+
+        SetBusy(true);
+        var progress = new Progress<string>(msg => SetStatus(msg));
+        try
+        {
+            await Task.Run(() => GameInstaller.InstallAsync(check.Path, installDir, progress));
+            _settings.InstallDir = installDir;
+            _settings.GameDataDir = "";
+            _settings.GameExe = "";
+            _settings.Save();
+            RefreshGameState();
+            _editingGameFiles = false;
+            ApplyView($"Game installed to {installDir}");
+            if (_account == null) PassBox.Focus();
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Install failed: " + ex.Message);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
     }
 
     private async Task AuthAsync(bool register)
@@ -165,7 +208,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ChooseIsoButton_Click(object sender, RoutedEventArgs e)
+    private async void ChooseIsoButton_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
         {
@@ -173,16 +216,16 @@ public partial class MainWindow : Window
             // Content is validated (GDFX magic + default.xex), so trimmed/optimized .xiso images work too.
             Filter = "Xbox 360 disc image (*.iso;*.xiso;*.img)|*.iso;*.xiso;*.img|All files (*.*)|*.*",
         };
-        if (dlg.ShowDialog(this) == true) AcceptGameData(dlg.FileName);
+        if (dlg.ShowDialog(this) == true) await PickInstallAndInstallAsync(dlg.FileName);
     }
 
-    private void ChooseFolderButton_Click(object sender, RoutedEventArgs e)
+    private async void ChooseFolderButton_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFolderDialog
         {
             Title = "Select the extracted game folder (contains default.xex)",
         };
-        if (dlg.ShowDialog(this) == true) AcceptGameData(dlg.FolderName);
+        if (dlg.ShowDialog(this) == true) await PickInstallAndInstallAsync(dlg.FolderName);
     }
 
     private void SetupBackButton_Click(object sender, RoutedEventArgs e)
@@ -235,12 +278,16 @@ public partial class MainWindow : Window
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
         if (_account == null) return;
-        if (_gameDataPath == null) { _editingGameFiles = true; ApplyView(); return; }
+        if (_gameDataPath == null || _gameExe == null) { _editingGameFiles = true; ApplyView(); return; }
         try
         {
             _settings.Server = ServerBox.Text.Trim();
             _settings.Save();
-            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _settings.GameExe, _gameDataPath);
+            // Refresh runtime binaries from the launcher payload when present (updates without
+            // reinstalling the game files or touching the cache).
+            if (!string.IsNullOrEmpty(_settings.InstallDir))
+                GameInstaller.SyncPayload(_settings.InstallDir);
+            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _gameExe, _gameDataPath);
             SetStatus(proc != null ? $"Launching game as {_account.Name}..." : "Could not launch game.");
         }
         catch (Exception ex)
@@ -251,10 +298,12 @@ public partial class MainWindow : Window
 
     private void PlayOfflineButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_gameDataPath == null) { _editingGameFiles = true; ApplyView(); return; }
+        if (_gameDataPath == null || _gameExe == null) { _editingGameFiles = true; ApplyView(); return; }
         try
         {
-            var proc = GameLauncher.LaunchOffline(_settings.GameExe, _gameDataPath);
+            if (!string.IsNullOrEmpty(_settings.InstallDir))
+                GameInstaller.SyncPayload(_settings.InstallDir);
+            var proc = GameLauncher.LaunchOffline(_gameExe, _gameDataPath);
             SetStatus(proc != null ? "Launching game offline..." : "Could not launch game.");
         }
         catch (Exception ex)

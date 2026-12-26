@@ -298,10 +298,28 @@ Components added:
     require re-selecting or re-extracting game files. A `Game files…` link at the bottom
     reopens the card later. Dev fallback: repo `assets/` is auto-detected when running the
     launcher from the repo (`PDC_GAME_DATA_DIR` env overrides for tests/portable setups).
-  - `GameLauncher` now prefers `<launcherDir>\game\pdc_protour.exe` then
-    `<launcherDir>\pdc_protour.exe` (release layout), then the repo `out\build\...` dev
-    layout; starts the game with working directory = exe dir and
-    `--title.game_root="<iso-or-assets-path>" --hid.mnk_mode=true`.
+  - `GameLauncher` starts the game with `--title.game_root="<iso-or-assets-path>" --hid.mnk_mode=true`
+    from the game exe's folder. `FindGameExe` prefers `<launcherDir>\game\pdc_protour.exe`,
+    then `<launcherDir>\pdc_protour.exe` (release layout), then the repo `out\build\...` dev
+    layout (`Release` before `Debug`).
+- **Install flow + updates (`GameInstaller`)**: after picking a valid ISO or extracted folder,
+  the launcher asks **where to install the game** (folder picker; default suggestion
+  `Documents\PDC Pro Tour Recomp`). It copies the launcher's `payload\` (`pdc_protour.exe` +
+  runtime DLLs + `extract-xiso.exe`) into that folder and fills `<install>\assets` — from an
+  ISO via `extract-xiso -x -d <install>\assets <iso>`, or by copying an extracted folder —
+  with progress in the status line. The chosen folder is stored as `InstallDir` in
+  `%APPDATA%\PDCProTour\launcher.json`; the game runs with working dir = install folder so
+  its `user\` cache lives there. On every Play, `SyncPayload` refreshes only changed payload
+  binaries (size/time comparison) into the install folder: **updates never touch
+  `assets\` or `user\` and don't require re-extracting/reinstalling**.
+- **Release package (built locally, not committed)**: `release\PDCProTourRecomp-v0.1.0-win64.zip`
+  (69.7 MB) = `PDCLauncher.exe` (self-contained single-file .NET 9 publish, 59.9 MB) +
+  `payload\` (23 files, 42.8 MB: Release `pdc_protour.exe` + `rex*.dll`/`SDL3.dll`/
+  `TracyClient.dll` + `extract-xiso.exe` + its license) + `README.txt`; no game data inside.
+  The compact XISO built from the repo assets for local testing lives separately at
+  `release\PDC.World.Championship.Darts.Pro.Tour.EU.xiso.iso` (1,403.6 MB, 524 files).
+  `CMakeLists.txt` now links `ws2_32` on Windows (the Release link needed it for the
+  discovery/server helpers in `pdc_protour_hooks.cpp`).
 
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 

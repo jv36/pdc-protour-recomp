@@ -30,3 +30,6 @@ endif ()
 
 rexglue_setup_target(pdc_protour)
 target_link_libraries(pdc_protour PRIVATE pdc_protour_common)
+if (WIN32)
+  target_link_libraries(pdc_protour PRIVATE ws2_32)
+endif ()

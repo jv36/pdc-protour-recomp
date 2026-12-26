@@ -21,6 +21,9 @@ server/*.db
 server/*.db-*
 server/__pycache__/
 
+# Local release artifacts (zips, staged builds, test images)
+/release/
+
 # OS/editor noise
 Thumbs.db
 .DS_Store
