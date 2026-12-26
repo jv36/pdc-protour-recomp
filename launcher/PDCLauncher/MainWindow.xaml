@@ -1,67 +1,124 @@
 <Window x:Class="PDCLauncher.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="PDC Pro Tour Online" Height="440" Width="440"
-        ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
-        Background="{StaticResource Bg}">
-    <Grid Margin="24,20,24,18">
+        Title="Pro Tour Recomp" Width="460" Height="500"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="False"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource Bg}"
+        FontFamily="{StaticResource AppFont}"
+        MouseLeftButtonDown="Window_MouseLeftButtonDown">
+    <Grid Margin="28,26,28,18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- header -->
-        <StackPanel Grid.Row="0" Margin="0,0,0,16">
-            <TextBlock Text="PDC PRO TOUR" FontSize="24" FontWeight="Bold" FontStyle="Italic"/>
-            <TextBlock Text="ONLINE" FontSize="12" Foreground="{StaticResource Accent}" FontWeight="SemiBold"/>
+        <!-- close -->
+        <Button Grid.Row="0" Content="✕" HorizontalAlignment="Right" VerticalAlignment="Top"
+                Margin="0,-12,-10,0" Width="28" Height="28" FontSize="13" Background="Transparent"
+                Foreground="#8C8C8C" BorderThickness="0" Cursor="Hand" Click="CloseButton_Click"
+                Style="{x:Null}">
+            <Button.Template>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Button.Template>
+        </Button>
+
+        <!-- title + arrow -->
+        <StackPanel Grid.Row="0" Margin="0,6,0,0">
+            <TextBlock Text="Pro Tour Recomp" FontSize="34" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" Margin="0,0,0,12"/>
+            <Grid Height="16" Margin="0,0,0,26">
+                <Border Height="2.5" Background="#FFFFFF" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                <Path Data="M 0,0 L 12,7 L 0,14" Stroke="#FFFFFF" StrokeThickness="2.5"
+                      HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            </Grid>
         </StackPanel>
 
-        <!-- server -->
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,14">
-            <TextBlock Text="Server" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Width="64"/>
-            <TextBox x:Name="ServerBox" Width="310" VerticalContentAlignment="Center"/>
-        </StackPanel>
+        <!-- server row -->
+        <Grid Grid.Row="1" Margin="0,0,0,20">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Server" FontSize="24" VerticalAlignment="Center" Margin="2,0,16,0"/>
+            <Border Grid.Column="1" Background="#FFFFFF" CornerRadius="17" Height="35" Padding="14,0">
+                <TextBox x:Name="ServerBox" Background="Transparent" BorderThickness="0"
+                         Foreground="{StaticResource Ink}" FontFamily="{StaticResource AppFont}" FontSize="13"
+                         VerticalContentAlignment="Center" CaretBrush="{StaticResource Ink}"/>
+            </Border>
+        </Grid>
 
-        <Border Grid.Row="2" Background="{StaticResource Panel}" CornerRadius="6" Padding="18">
+        <!-- card -->
+        <Border Grid.Row="2" Background="{StaticResource Card}" CornerRadius="18" Padding="22,20,22,22">
             <Grid>
                 <!-- sign-in panel -->
                 <StackPanel x:Name="LoginPanel">
-                    <TextBlock Text="Sign in" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10"/>
-                    <TextBlock Text="Username" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,0,0,4"/>
-                    <TextBox x:Name="UserBox" Margin="0,0,0,10"/>
-                    <TextBlock Text="Password" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,0,0,4"/>
-                    <PasswordBox x:Name="PassBox" Margin="0,0,0,14" KeyDown="PassBox_KeyDown"/>
-                    <StackPanel Orientation="Horizontal">
-                        <Button x:Name="LoginButton" Content="Sign in" Style="{StaticResource AccentButton}" Width="112"
+                    <TextBlock Text="Sign in" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,10"/>
+                    <TextBlock Text="Username" FontSize="13" Foreground="{StaticResource Ink}" Margin="0,0,0,4"/>
+                    <Border Background="{StaticResource Field}" CornerRadius="17" Height="34" Margin="0,0,0,10" Padding="14,0">
+                        <TextBox x:Name="UserBox" Background="Transparent" BorderThickness="0"
+                                 Foreground="{StaticResource Ink}" FontFamily="{StaticResource AppFont}" FontSize="13"
+                                 VerticalContentAlignment="Center" CaretBrush="{StaticResource Ink}"/>
+                    </Border>
+                    <TextBlock Text="Password" FontSize="13" Foreground="{StaticResource Ink}" Margin="0,0,0,4"/>
+                    <Border Background="{StaticResource Field}" CornerRadius="17" Height="34" Margin="0,0,0,18" Padding="14,0">
+                        <PasswordBox x:Name="PassBox" Background="Transparent" BorderThickness="0"
+                                     Foreground="{StaticResource Ink}" FontFamily="{StaticResource AppFont}" FontSize="13"
+                                     VerticalContentAlignment="Center" CaretBrush="{StaticResource Ink}"
+                                     KeyDown="PassBox_KeyDown"/>
+                    </Border>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="14"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" x:Name="LoginButton" Content="Sign In" Style="{StaticResource BaseButton}"
                                 Click="LoginButton_Click"/>
-                        <Button x:Name="RegisterButton" Content="Create account" Style="{StaticResource BaseButton}" Width="132"
-                                Margin="10,0,0,0" Click="RegisterButton_Click"/>
-                    </StackPanel>
-                    <TextBlock x:Name="HintText" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,12,0,0"
-                               TextWrapping="Wrap"
-                               Text="One account per name (shared W/L record). Everyone playing online needs this build."/>
+                        <Button Grid.Column="2" x:Name="RegisterButton" Content="New Account" Style="{StaticResource BaseButton}"
+                                Click="RegisterButton_Click"/>
+                    </Grid>
                 </StackPanel>
 
-                <!-- account panel -->
+                <!-- signed-in panel -->
                 <StackPanel x:Name="AccountPanel" Visibility="Collapsed">
-                    <TextBlock Text="Signed in as" Foreground="{StaticResource Muted}" FontSize="12"/>
-                    <TextBlock x:Name="NameText" FontSize="24" FontWeight="SemiBold" Margin="0,2,0,4"/>
-                    <TextBlock x:Name="RecordText" Foreground="{StaticResource Muted}" FontSize="13" Margin="0,0,0,18"/>
-                    <Button x:Name="PlayButton" Content="Play PDC Pro Tour" Style="{StaticResource AccentButton}"
-                            FontSize="15" Padding="14,11" Click="PlayButton_Click"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                        <Button x:Name="RefreshButton" Content="Refresh" Style="{StaticResource BaseButton}" Width="100"
-                                Click="RefreshButton_Click"/>
-                        <Button x:Name="LogoutButton" Content="Sign out" Style="{StaticResource BaseButton}" Width="100"
-                                Margin="10,0,0,0" Click="LogoutButton_Click"/>
-                    </StackPanel>
+                    <TextBlock Text="Signed in as" FontSize="16" Foreground="{StaticResource Ink}"/>
+                    <TextBlock x:Name="NameText" FontSize="36" FontWeight="Bold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,2"/>
+                    <TextBlock x:Name="RecordText" FontSize="14" Foreground="{StaticResource Ink}" Margin="0,0,0,14"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="14"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="14"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Button Grid.Row="0" Grid.Column="0" x:Name="PlayButton" Content="Play Online"
+                                Style="{StaticResource BaseButton}" Click="PlayButton_Click"/>
+                        <Button Grid.Row="0" Grid.Column="2" x:Name="PlayOfflineButton" Content="Play Offline"
+                                Style="{StaticResource BaseButton}" Click="PlayOfflineButton_Click"/>
+                        <Button Grid.Row="2" Grid.Column="0" x:Name="RefreshButton" Content="Refresh"
+                                Style="{StaticResource BaseButton}" Click="RefreshButton_Click"/>
+                        <Button Grid.Row="2" Grid.Column="2" x:Name="LogoutButton" Content="Sign Out"
+                                Style="{StaticResource BaseButton}" Click="LogoutButton_Click"/>
+                    </Grid>
                 </StackPanel>
             </Grid>
         </Border>
 
+        <!-- status (only visible when there is something to say) -->
         <TextBlock x:Name="StatusText" Grid.Row="3" Foreground="{StaticResource Muted}" FontSize="12"
-                   Margin="2,12,0,0" TextWrapping="Wrap"/>
+                   Margin="2,10,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
     </Grid>
 </Window>

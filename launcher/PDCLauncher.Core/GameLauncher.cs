@@ -49,15 +49,11 @@ public static class GameLauncher
         return Path.GetDirectoryName(exePath);
     }
 
-    public static Process? Launch(string accountName, string xuid, string server, string token, string configuredExe)
+    private static ProcessStartInfo CreateStartInfo(string configuredExe)
     {
         var exe = FindGameExe(configuredExe) ?? throw new ServerException(
             "pdc_protour.exe not found (set game_exe in %APPDATA%\\PDCProTour\\launcher.json)");
         var root = FindGameRoot(exe);
-        var sessionDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "PDCProTour", "session");
-        Directory.CreateDirectory(sessionDir);
-
         var psi = new ProcessStartInfo
         {
             FileName = exe,
@@ -65,6 +61,19 @@ public static class GameLauncher
             UseShellExecute = false,
             Arguments = "--title.game_root=assets --hid.mnk_mode=true",
         };
+        // Never inherit stale online switches from the calling shell.
+        foreach (var key in psi.Environment.Keys.Where(k => k.StartsWith("PDC_ONLINE_", StringComparison.OrdinalIgnoreCase)).ToList())
+            psi.Environment.Remove(key);
+        return psi;
+    }
+
+    public static Process? Launch(string accountName, string xuid, string server, string token, string configuredExe)
+    {
+        var psi = CreateStartInfo(configuredExe);
+        var sessionDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "PDCProTour", "session");
+        Directory.CreateDirectory(sessionDir);
+
         psi.Environment["PDC_ONLINE_EXPERIMENT"] = "1";
         psi.Environment["PDC_ONLINE_SERVER"] = server;
         psi.Environment["PDC_ONLINE_TOKEN"] = token;
@@ -73,7 +82,11 @@ public static class GameLauncher
         psi.Environment["PDC_ONLINE_DL"] = "zeros";
         psi.Environment["PDC_ONLINE_FRIENDS"] = "ok";
         psi.Environment["PDC_ONLINE_DIR"] = sessionDir;
-        psi.Environment.Remove("PDC_ONLINE_TEST_PLAY");
         return Process.Start(psi);
+    }
+
+    public static Process? LaunchOffline(string configuredExe)
+    {
+        return Process.Start(CreateStartInfo(configuredExe));
     }
 }

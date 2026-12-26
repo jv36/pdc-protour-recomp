@@ -19,11 +19,15 @@ public partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         LoginButton.IsEnabled = RegisterButton.IsEnabled = !busy;
-        PlayButton.IsEnabled = RefreshButton.IsEnabled = LogoutButton.IsEnabled = !busy;
+        PlayButton.IsEnabled = PlayOfflineButton.IsEnabled = RefreshButton.IsEnabled = LogoutButton.IsEnabled = !busy;
         ServerBox.IsEnabled = UserBox.IsEnabled = PassBox.IsEnabled = !busy;
     }
 
-    private void SetStatus(string text) => StatusText.Text = text;
+    private void SetStatus(string text)
+    {
+        StatusText.Text = text;
+        StatusText.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     private async Task InitializeAsync()
     {
@@ -38,7 +42,6 @@ public partial class MainWindow : Window
                 var client = new ServerClient(_settings.Server);
                 var res = await client.TokenLoginAsync(_settings.Token);
                 ShowAccount(res.Token, res.Account);
-                SetStatus("Signed in.");
             }
             catch
             {
@@ -65,10 +68,11 @@ public partial class MainWindow : Window
         _settings.Save();
 
         NameText.Text = account.Name;
-        RecordText.Text = $"Record: {account.Wins}W - {account.Losses}L";
+        RecordText.Text = $"{account.Wins}W / {account.Losses}L";
         LoginPanel.Visibility = Visibility.Collapsed;
         AccountPanel.Visibility = Visibility.Visible;
         PassBox.Clear();
+        SetStatus("");
     }
 
     private void ShowLogin(string status)
@@ -100,7 +104,6 @@ public partial class MainWindow : Window
                 ? await client.RegisterAsync(user, pass)
                 : await client.LoginAsync(user, pass);
             ShowAccount(res.Token, res.Account);
-            SetStatus(register ? "Account created." : "Signed in.");
         }
         catch (ServerException ex)
         {
@@ -115,6 +118,10 @@ public partial class MainWindow : Window
             SetBusy(false);
         }
     }
+
+    private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) => DragMove();
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
 
     private async void LoginButton_Click(object sender, RoutedEventArgs e) => await AuthAsync(false);
 
@@ -134,8 +141,8 @@ public partial class MainWindow : Window
             var acc = await CurrentClient().RefreshAccountAsync(_token);
             _account = acc;
             NameText.Text = acc.Name;
-            RecordText.Text = $"Record: {acc.Wins}W - {acc.Losses}L";
-            SetStatus("Record updated.");
+            RecordText.Text = $"{acc.Wins}W / {acc.Losses}L";
+            SetStatus("");
         }
         catch (ServerException ex)
         {
@@ -147,7 +154,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void LogoutButton_Click(object sender, RoutedEventArgs e) => ShowLogin("Signed out.");
+    private void LogoutButton_Click(object sender, RoutedEventArgs e) => ShowLogin("");
 
     private void PlayButton_Click(object sender, RoutedEventArgs e)
     {
@@ -158,6 +165,19 @@ public partial class MainWindow : Window
             _settings.Save();
             var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _settings.GameExe);
             SetStatus(proc != null ? $"Launching game as {_account.Name}..." : "Could not launch game.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus(ex.Message);
+        }
+    }
+
+    private void PlayOfflineButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var proc = GameLauncher.LaunchOffline(_settings.GameExe);
+            SetStatus(proc != null ? "Launching game offline..." : "Could not launch game.");
         }
         catch (Exception ex)
         {
