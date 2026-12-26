@@ -1,5 +1,7 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Win32;
 using PDCLauncher.Core;
@@ -14,6 +16,33 @@ public partial class MainWindow : Window
     private string? _gameExe;
     private string? _gameDataPath;
     private bool _editingGameFiles;
+    private bool _settingsTab;
+    private bool _loadingSettings;
+
+    private sealed record ComboOption(string Label, string Value)
+    {
+        public override string ToString() => Label;
+    }
+
+    private static readonly string[] StandardResolutions =
+        { "1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160" };
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    private static string DesktopResolution()
+    {
+        // SM_CXSCREEN / SM_CYSCREEN give the primary display's pixel size.
+        var w = GetSystemMetrics(0);
+        var h = GetSystemMetrics(1);
+        return w >= 640 && h >= 480 ? $"{w}x{h}" : "1920x1080";
+    }
+
+    private static string FormatResolution(string value)
+    {
+        var parts = value.Split('x');
+        return parts.Length == 2 ? $"{parts[0]} × {parts[1]}" : value;
+    }
 
     public MainWindow()
     {
@@ -27,6 +56,8 @@ public partial class MainWindow : Window
         PlayButton.IsEnabled = PlayOfflineButton.IsEnabled = RefreshButton.IsEnabled = LogoutButton.IsEnabled = !busy;
         ServerBox.IsEnabled = UserBox.IsEnabled = PassBox.IsEnabled = !busy;
         ChooseIsoButton.IsEnabled = ChooseFolderButton.IsEnabled = SetupBackButton.IsEnabled = !busy;
+        PlayTab.IsEnabled = SettingsTab.IsEnabled = !busy;
+        SettingsPanel.IsEnabled = !busy;
     }
 
     private void SetStatus(string text)
@@ -48,6 +79,7 @@ public partial class MainWindow : Window
         ServerBox.Text = _settings.Server;
         UserBox.Text = _settings.LastUser;
         RefreshGameState();
+        LoadSettingsControls();
 
         if (!string.IsNullOrEmpty(_settings.Token))
         {
@@ -76,7 +108,18 @@ public partial class MainWindow : Window
 
     private void ApplyView(string status = "")
     {
-        SetupPanel.Visibility = LoginPanel.Visibility = AccountPanel.Visibility = Visibility.Collapsed;
+        SetupPanel.Visibility = LoginPanel.Visibility = AccountPanel.Visibility = SettingsPanel.Visibility = Visibility.Collapsed;
+        if (_settingsTab)
+        {
+            SettingsPanel.Visibility = Visibility.Visible;
+            ServerRow.Visibility = Visibility.Collapsed;
+            GameFilesButton.Visibility = _gameDataPath != null ? Visibility.Visible : Visibility.Collapsed;
+            if (_gameDataPath != null)
+                GameFilesButton.Content = _account != null ? "Install location…" : "Game files…";
+            SetStatus(status);
+            return;
+        }
+        ServerRow.Visibility = Visibility.Visible;
         if (_gameDataPath == null || _editingGameFiles)
         {
             SetupPanel.Visibility = Visibility.Visible;
@@ -99,6 +142,84 @@ public partial class MainWindow : Window
             GameFilesButton.Content = "Game files…";
         }
         SetStatus(status);
+    }
+
+    private static int ResolutionWidth(string value)
+    {
+        var parts = value.Split('x');
+        return parts.Length == 2 && int.TryParse(parts[0], out var w) ? w : 0;
+    }
+
+    private void SelectOption(ComboBox box, string value)
+    {
+        if (box.ItemsSource is not IEnumerable<ComboOption> items) return;
+        box.SelectedItem = items.FirstOrDefault(o => o.Value == value) ?? items.FirstOrDefault();
+    }
+
+    private void LoadSettingsControls()
+    {
+        _loadingSettings = true;
+        var desktop = DesktopResolution();
+        var resolutions = new List<string>(StandardResolutions);
+        if (!resolutions.Contains(desktop)) resolutions.Add(desktop);
+        resolutions.Sort((a, b) => ResolutionWidth(a).CompareTo(ResolutionWidth(b)));
+        ResolutionBox.ItemsSource = resolutions
+            .Select(r => new ComboOption(FormatResolution(r) + (r == desktop ? " (Desktop)" : ""), r))
+            .ToList();
+        DisplayModeBox.ItemsSource = new[]
+        {
+            new ComboOption("Borderless fullscreen", "Borderless"),
+            new ComboOption("Exclusive fullscreen", "Exclusive"),
+            new ComboOption("Windowed", "Windowed"),
+        };
+        QualityBox.ItemsSource = new[]
+        {
+            new ComboOption("Performance", "Performance"),
+            new ComboOption("Balanced", "Balanced"),
+            new ComboOption("High (2× + FXAA)", "High"),
+            new ComboOption("Ultra (2× + FXAA Extreme)", "Ultra"),
+        };
+        if (string.IsNullOrWhiteSpace(_settings.Resolution)) _settings.Resolution = desktop;
+        SelectOption(DisplayModeBox, _settings.DisplayMode);
+        SelectOption(ResolutionBox, _settings.Resolution);
+        SelectOption(QualityBox, _settings.RenderQuality);
+        VSyncCheck.IsChecked = _settings.VSync;
+        SkipIntroCheck.IsChecked = _settings.SkipIntro;
+        _settings.DisplayMode = (DisplayModeBox.SelectedItem as ComboOption)?.Value ?? "Borderless";
+        _settings.Resolution = (ResolutionBox.SelectedItem as ComboOption)?.Value ?? desktop;
+        _settings.RenderQuality = (QualityBox.SelectedItem as ComboOption)?.Value ?? "Balanced";
+        _loadingSettings = false;
+    }
+
+    private void SaveSettingsFromControls()
+    {
+        if (_loadingSettings) return;
+        _settings.DisplayMode = (DisplayModeBox.SelectedItem as ComboOption)?.Value ?? "Borderless";
+        _settings.Resolution = (ResolutionBox.SelectedItem as ComboOption)?.Value ?? DesktopResolution();
+        _settings.RenderQuality = (QualityBox.SelectedItem as ComboOption)?.Value ?? "Balanced";
+        _settings.VSync = VSyncCheck.IsChecked == true;
+        _settings.SkipIntro = SkipIntroCheck.IsChecked == true;
+        _settings.Save();
+    }
+
+    private void SettingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => SaveSettingsFromControls();
+
+    private void SettingCheck_Click(object sender, RoutedEventArgs e) => SaveSettingsFromControls();
+
+    private void PlayTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _settingsTab = false;
+        Height = 525;
+        ApplyView();
+    }
+
+    private void SettingsTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _settingsTab = true;
+        Height = 485;
+        ApplyView();
     }
 
     private ServerClient CurrentClient() => new(ServerBox.Text.Trim());
@@ -237,6 +358,11 @@ public partial class MainWindow : Window
     private void GameFilesButton_Click(object sender, RoutedEventArgs e)
     {
         _editingGameFiles = true;
+        if (_settingsTab)
+        {
+            _settingsTab = false;
+            PlayTab.IsChecked = true;
+        }
         ApplyView();
     }
 
@@ -281,13 +407,14 @@ public partial class MainWindow : Window
         if (_gameDataPath == null || _gameExe == null) { _editingGameFiles = true; ApplyView(); return; }
         try
         {
+            SaveSettingsFromControls();
             _settings.Server = ServerBox.Text.Trim();
             _settings.Save();
             // Refresh runtime binaries from the launcher payload when present (updates without
             // reinstalling the game files or touching the cache).
             if (!string.IsNullOrEmpty(_settings.InstallDir))
                 GameInstaller.SyncPayload(_settings.InstallDir);
-            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _gameExe, _gameDataPath);
+            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _gameExe, _gameDataPath, _settings);
             SetStatus(proc != null ? $"Launching game as {_account.Name}..." : "Could not launch game.");
         }
         catch (Exception ex)
@@ -301,9 +428,10 @@ public partial class MainWindow : Window
         if (_gameDataPath == null || _gameExe == null) { _editingGameFiles = true; ApplyView(); return; }
         try
         {
+            SaveSettingsFromControls();
             if (!string.IsNullOrEmpty(_settings.InstallDir))
                 GameInstaller.SyncPayload(_settings.InstallDir);
-            var proc = GameLauncher.LaunchOffline(_gameExe, _gameDataPath);
+            var proc = GameLauncher.LaunchOffline(_gameExe, _gameDataPath, _settings);
             SetStatus(proc != null ? "Launching game offline..." : "Could not launch game.");
         }
         catch (Exception ex)

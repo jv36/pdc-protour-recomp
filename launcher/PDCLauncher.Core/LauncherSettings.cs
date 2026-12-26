@@ -11,6 +11,13 @@ public sealed class LauncherSettings
     public string Token { get; set; } = "";
     public string LastUser { get; set; } = "";
 
+    // Game display / start options.
+    public string DisplayMode { get; set; } = "Borderless";   // Borderless | Exclusive | Windowed
+    public string Resolution { get; set; } = "";              // WxH; empty means desktop resolution
+    public string RenderQuality { get; set; } = "Balanced";   // Performance | Balanced | High | Ultra
+    public bool VSync { get; set; } = true;
+    public bool SkipIntro { get; set; } = false;
+
     private static string FilePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "PDCProTour", "launcher.json");

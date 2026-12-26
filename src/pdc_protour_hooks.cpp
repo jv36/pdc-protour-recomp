@@ -1172,6 +1172,22 @@ std::string ReadGuestWide(u8* base, u32 guest_addr, size_t max_units = 128) {
   return out;
 }
 
+// Reads a narrow ASCII/UTF-8 guest string (NUL-terminated, truncated at max_len).
+std::string ReadGuestCString(u8* base, u32 guest_addr, u32 max_len = 128) {
+  std::string out;
+  if (guest_addr < 0x10000) {
+    return out;
+  }
+  for (u32 i = 0; i < max_len; ++i) {
+    const u8 c = base[guest_addr + i];
+    if (!c) {
+      break;
+    }
+    out.push_back(static_cast<char>(c >= 0x20 && c < 0x7F ? c : '?'));
+  }
+  return out;
+}
+
 // Writes a UTF-16BE string plus terminator. Returns the number of code units including the
 // terminator, or 0 when the destination is null.
 u32 WriteGuestWide(u8* base, u32 guest_addr, const std::string& text, u32 capacity_units) {
@@ -2206,7 +2222,36 @@ void TraceOnlineState(u8* base) {
 }
 
 REX_HOOK_RAW(__imp__XamInputGetState) {
+  const u32 user_index = ctx.r3.u32;
+  const u32 state_ptr = ctx.r5.u32;
   ForwardToSdk(kOrdinalXamInputGetState, ctx, base);
+  // Launcher "Skip intro to main menu": the boot logo FMVs are skipped by the
+  // sub_822AA268 hook below. Once the title screen is ready, pulse A for a few polls so the
+  // title's own transition runs and lands on the main menu (then stop for good).
+  if (std::getenv("PDC_SKIP_INTRO") != nullptr && user_index == 0 && state_ptr >= 0x10000) {
+    static int auto_pulse_frames = 0;
+    static DWORD last_pulse_tick = 0;
+    static bool auto_start_done = false;
+    const bool menu_loaded = base[0x828562D8] != 0;  // main menu loaded flag
+    if (menu_loaded) {
+      auto_start_done = true;
+      auto_pulse_frames = 0;
+    } else if (!auto_start_done && base[0x8285D0C8] != 0) {  // title screen ready
+      const DWORD now = GetTickCount();
+      if (auto_pulse_frames == 0 && (last_pulse_tick == 0 || now - last_pulse_tick >= 6000)) {
+        last_pulse_tick = now;
+        auto_pulse_frames = 8;
+      }
+    }
+    if (!auto_start_done && auto_pulse_frames > 0) {
+      --auto_pulse_frames;
+      WriteBe32(base, state_ptr, ReadBe32(base, state_ptr) + 1);
+      const u16 buttons = static_cast<u16>((base[state_ptr + 4] << 8) | base[state_ptr + 5]);
+      const u16 next = static_cast<u16>(buttons | 0x1000);  // X_INPUT_GAMEPAD_A
+      base[state_ptr + 4] = static_cast<u8>(next >> 8);
+      base[state_ptr + 5] = static_cast<u8>(next & 0xFF);
+    }
+  }
   if (ExperimentEnabled()) {
     TraceOnlineState(base);
   }
@@ -3027,4 +3072,20 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
                 ReadBe32(base, 0x828534A4), ReadBe32(base, 0x828534A8), ReadBe32(base, 0x8285348C),
                 ReadBe32(base, 0x828534C0), ReadBe32(base, 0x828534BC), base[0x82853241]);
   }
+}
+
+// Intro logo FMVs are scheduled by sub_822AA268 (r3 = filename; the call blocks until the
+// video finishes). With PDC_SKIP_INTRO set by the launcher's "Skip intro to main menu"
+// option, skip the three boot logos so the frontend loads right away; in-game/menu FMVs are
+// left untouched.
+REX_HOOK_RAW(sub_822AA268) {
+  if (std::getenv("PDC_SKIP_INTRO") != nullptr) {
+    const std::string name = ReadGuestCString(base, ctx.r3.u32);
+    if (name == "OG_logo" || name == "PDC_logo" || name == "redoubt") {
+      REXLOG_INFO("PDC: skipping intro FMV '{}'", name);
+      ctx.r3.u64 = 0;
+      return;
+    }
+  }
+  __imp__sub_822AA268(ctx, base);
 }

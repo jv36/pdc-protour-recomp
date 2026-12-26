@@ -265,14 +265,38 @@ Components added:
 - **Launcher** (`launcher/`, C# / .NET 9 WPF, thin UI + `PDCLauncher.Core` library):
   - Core: `ServerClient` (login/register/token login/refresh, PBKDF2, friendly error text),
     `LauncherSettings` (`%APPDATA%\PDCProTour\launcher.json`: server, saved token, last user,
-    optional `game_exe`), `GameLauncher` (finds `pdc_protour.exe` by walking up to the repo
-    root or `PDC_GAME_DIR`/`game_exe`, starts it with `PDC_ONLINE_EXPERIMENT=1`,
-    `PDC_ONLINE_SERVER`, `PDC_ONLINE_TOKEN`, `PDC_ONLINE_NAME`, `PDC_ONLINE_XUID`,
-    `PDC_ONLINE_DL=zeros`, `PDC_ONLINE_FRIENDS=ok`, working dir = game root, args
-    `--title.game_root=assets --hid.mnk_mode=true`).
-  - UI: single small dark window — server field, Sign in / Create account, then account name,
-    W/L record, **Play PDC Pro Tour**, Refresh, Sign out. No other features yet (extensible
-    Core + thin window for the future mod manager / settings / friends).
+    install/game paths, plus display/start options `DisplayMode` = Borderless|Exclusive|Windowed,
+    `Resolution` = WxH (defaults to the primary display size), `RenderQuality` =
+    Performance|Balanced|High|Ultra, `VSync`, `SkipIntro`), `GameLauncher` (finds
+    `pdc_protour.exe` by walking up to the repo root or `PDC_GAME_DIR`/`game_exe`, working dir =
+    game root, args `--title.game_root=<path> --hid.mnk_mode=true` plus the ReXGlue setting flags
+    below, and for online also the `PDC_ONLINE_*` env variables).
+  - UI: small dark window with **Play** / **Settings** tabs. Play: server field, Sign in / Create
+    account, account name + W/L record, Play Online / Play Offline / Refresh / Sign Out; Settings:
+    display mode (Borderless fullscreen / Exclusive fullscreen / Windowed), resolution, render
+    quality, V-Sync, and **Skip intro to main menu**. Options save immediately to `launcher.json`
+    and can be extended in `GameLauncher.AddSettingFlags` (future mod manager etc.).
+  - ReXGlue display/quality flags passed by the launcher:
+    - mode: `--ui.fullscreen=true --no-ui.fullscreen_exclusive` (borderless),
+      `--ui.fullscreen=true --ui.fullscreen_exclusive=true` (exclusive), or
+      `--no-ui.fullscreen --no-ui.fullscreen_exclusive` (windowed);
+    - resolution: `--ui.resolution=WxH` (sets both the title video mode and the window size);
+    - quality: Performance = `--gpu.resolution_scale_x/y=1 --no-gpu.xenos.native_2x_msaa
+      --gpu.xenos.swap_post_effect=none`; Balanced = stock defaults; High =
+      `--gpu.resolution_scale_x/y=2 --gpu.xenos.swap_post_effect=fxaa`; Ultra =
+      `--gpu.resolution_scale_x/y=2 --gpu.xenos.swap_post_effect=fxaa_extreme
+      --gpu.anisotropic_override=5`. (Scale 3 at 1080p stalled D3D12 startup, so Ultra keeps 2x
+      and raises post-AA/anisotropic quality instead.);
+    - V-Sync off: `--no-gpu.vsync`.
+  - **Skip intro to main menu**: `SkipIntro` sets `PDC_SKIP_INTRO=1` for the game. The boot logo
+    FMVs are `sub_822AA268(filename, ...)` calls from `sub_823230E0` for `OG_logo` / `PDC_logo` /
+    `redoubt`; with the env var set the hook returns immediately instead of playing them (other
+    FMVs are unaffected). Then, once the title screen is ready (`byte[0x8285D0C8] != 0`), the
+    `XamInputGetState` hook pulses button A (sets `X_INPUT_GAMEPAD_A=0x1000` in the returned
+    `X_INPUT_STATE`, bumps packet number) for 8 polls, retrying every 6 s if needed, and stops
+    permanently once the main menu flag `byte[0x828562D8] != 0`. Verified offline and online:
+    game lands on the Main Menu ~10-12 s after start with no input (brief legal/loading screens
+    still show; the one-time storage notice popup is still displayed).
   - Build: `dotnet build launcher\PDCLauncher\PDCLauncher.csproj -c Release`
     (or Debug) → `launcher\PDCLauncher\bin\...\PDCLauncher.exe`.
 - **Verified end-to-end on one PC (`two34`)**: server on `127.0.0.1:27020`; Alex hosted
