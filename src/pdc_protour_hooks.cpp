@@ -8,9 +8,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <string>
 
 #include <rex/kernel/export.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/hook.h>
 #include <rex/types.h>
@@ -37,6 +40,26 @@ constexpr u32 kXErrorInvalidParameter = 0x80070057;
 constexpr u32 kXErrorNoSuchUser = 0x80070490;
 constexpr u32 kXErrorIoPending = 0x800703E5u;
 constexpr u64 kPlayerXuid = 0xB13EBABEBABEBABEull;
+
+// Per-instance identity for two-window tests (defaults keep the single-instance behaviour).
+u64 PlayerXuid() {
+  static const u64 xuid = [] {
+    const char* s = std::getenv("PDC_ONLINE_XUID");
+    if (s && *s) {
+      return static_cast<u64>(std::strtoull(s, nullptr, 16));
+    }
+    return kPlayerXuid;
+  }();
+  return xuid;
+}
+
+const std::string& PlayerName() {
+  static const std::string name = [] {
+    const char* s = std::getenv("PDC_ONLINE_NAME");
+    return std::string(s && *s ? s : "Player");
+  }();
+  return name;
+}
 
 // X_STORAGE_BUILD_SERVER_PATH (XLiveBase 0x58035), 0x28 bytes.
 struct XStorageBuildServerPath {
@@ -110,6 +133,109 @@ bool ExperimentEnabled() {
 constexpr u32 kXgiAppId = 0xFB;
 constexpr u32 kXgiMsgReadStats = 0x000B0021;
 
+// Logs the arguments of the XGI session messages the title sends while online.
+void LogXgiMessage(u8* base, u32 message, u32 buffer_ptr) {
+  if (buffer_ptr < 0x10000) {
+    REXLOG_INFO("ONLINE: XGI msg={:#x} ptr={:#x}", message, buffer_ptr);
+    return;
+  }
+  switch (message) {
+    case 0x000B0006: {  // XGIUserSetContextEx
+      REXLOG_INFO("ONLINE: XGI SetContext user={} ctx_id={:#x} ctx_val={:#x}", ReadBe32(base, buffer_ptr),
+                  ReadBe32(base, buffer_ptr + 16), ReadBe32(base, buffer_ptr + 20));
+      return;
+    }
+    case 0x000B0007: {  // XGIUserSetPropertyEx
+      const u32 size = ReadBe32(base, buffer_ptr + 20);
+      const u32 vptr = ReadBe32(base, buffer_ptr + 24);
+      REXLOG_INFO("ONLINE: XGI SetProperty user={} prop_id={:#x} size={} ptr={:#x} val=[{}]",
+                  ReadBe32(base, buffer_ptr), ReadBe32(base, buffer_ptr + 16), size, vptr,
+                  vptr >= 0x10000 ? HexDump(base, vptr, size < 16 ? size : 16) : "");
+      return;
+    }
+    case 0x000B0010: {  // XSessionCreate
+      REXLOG_INFO(
+          "ONLINE: XGI XSessionCreate session={:#x} flags={:#x} pub={} priv={} user_xuid={:#x} "
+          "info_ptr={:#x} nonce_ptr={:#x}",
+          ReadBe32(base, buffer_ptr + 0), ReadBe32(base, buffer_ptr + 4), ReadBe32(base, buffer_ptr + 8),
+          ReadBe32(base, buffer_ptr + 12), ReadBe32(base, buffer_ptr + 16),
+          ReadBe32(base, buffer_ptr + 20), ReadBe32(base, buffer_ptr + 24));
+      const u32 info = ReadBe32(base, buffer_ptr + 20);
+      if (info >= 0x10000) {
+        REXLOG_INFO("ONLINE:   session_info before [{}]", HexDump(base, info, 0x40));
+      }
+      const u32 nonce = ReadBe32(base, buffer_ptr + 24);
+      if (nonce >= 0x10000) {
+        REXLOG_INFO("ONLINE:   nonce before [{}]", HexDump(base, nonce, 8));
+      }
+      return;
+    }
+    case 0x000B0011: {  // XSessionDelete
+      REXLOG_INFO("ONLINE: XGI XSessionDelete obj={:#x} flags={:#x} nonce={:#x}", ReadBe32(base, buffer_ptr),
+                  ReadBe32(base, buffer_ptr + 4), ReadBe32(base, buffer_ptr + 8));
+      return;
+    }
+    case 0x000B0012:
+    case 0x000B0013: {  // Join/Leave Local/Remote
+      const u32 uid_ptr = ReadBe32(base, buffer_ptr + 8);
+      const u32 user_idx_ptr = ReadBe32(base, buffer_ptr + 12);
+      REXLOG_INFO("ONLINE: XGI {}Local/Remote obj={:#x} count={} xuid_ptr={:#x} user_idx_ptr={:#x} "
+                  "priv_ptr={:#x}",
+                  message == 0x000B0012 ? "Join" : "Leave", ReadBe32(base, buffer_ptr),
+                  ReadBe32(base, buffer_ptr + 4), uid_ptr, user_idx_ptr,
+                  ReadBe32(base, buffer_ptr + 16));
+      if (uid_ptr >= 0x10000) {
+        REXLOG_INFO("ONLINE:   xuid[0]={:#x} user_idx[0]={}", ReadBe64(base, uid_ptr),
+                    user_idx_ptr >= 0x10000 ? ReadBe32(base, user_idx_ptr) : 0);
+      }
+      return;
+    }
+    case 0x000B0014:
+    case 0x000B0015:
+    case 0x000B0018: {
+      REXLOG_INFO("ONLINE: XGI msg={:#x} obj={:#x} a2={:#x} a3={:#x}", message,
+                  ReadBe32(base, buffer_ptr), ReadBe32(base, buffer_ptr + 4),
+                  ReadBe32(base, buffer_ptr + 8));
+      return;
+    }
+    case 0x000B001A: {
+      REXLOG_INFO("ONLINE: XGI XSessionArbitrationRegister obj={:#x} flags={:#x} nonce={:#x} dur={} "
+                  "res_size={} res_ptr={:#x}",
+                  ReadBe32(base, buffer_ptr), ReadBe32(base, buffer_ptr + 4),
+                  ReadBe32(base, buffer_ptr + 8), ReadBe32(base, buffer_ptr + 16),
+                  ReadBe32(base, buffer_ptr + 20), ReadBe32(base, buffer_ptr + 24));
+      return;
+    }
+    case 0x000B001D: {
+      REXLOG_INFO("ONLINE: XGI XSessionGetDetails obj={:#x} size={} ptr={:#x} r1={:#x} r2={:#x} r3={:#x}",
+                  ReadBe32(base, buffer_ptr), ReadBe32(base, buffer_ptr + 4),
+                  ReadBe32(base, buffer_ptr + 8), ReadBe32(base, buffer_ptr + 12),
+                  ReadBe32(base, buffer_ptr + 16), ReadBe32(base, buffer_ptr + 20));
+      return;
+    }
+    case 0x000B001E: {
+      REXLOG_INFO("ONLINE: XGI XSessionMigrateHost obj={:#x} info_ptr={:#x} user={}",
+                  ReadBe32(base, buffer_ptr), ReadBe32(base, buffer_ptr + 4),
+                  ReadBe32(base, buffer_ptr + 8));
+      return;
+    }
+    case 0x000B001B:
+    case 0x000B0060: {
+      REXLOG_INFO("ONLINE: XGI msg={:#x} user={} num_ids={} ids_ptr={:#x} size={} results={:#x}",
+                  message, ReadBe32(base, buffer_ptr), ReadBe32(base, buffer_ptr + 4),
+                  ReadBe32(base, buffer_ptr + 8), ReadBe32(base, buffer_ptr + 12),
+                  ReadBe32(base, buffer_ptr + 16));
+      const u32 ids = ReadBe32(base, buffer_ptr + 8);
+      if (ids >= 0x10000) {
+        REXLOG_INFO("ONLINE:   ids[{}]", HexDump(base, ids, 8 * (ReadBe32(base, buffer_ptr + 4) < 4 ? ReadBe32(base, buffer_ptr + 4) : 4)));
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
 void HandleXgiReadStats(u8* base, u32 buffer_ptr) {
   if (buffer_ptr < 0x10000) {
     return;
@@ -158,7 +284,7 @@ void HandleXgiReadStats(u8* base, u32 buffer_ptr) {
   WriteBe32(base, views_addr + 4, 1);        // total_view_rows
   WriteBe32(base, views_addr + 8, 1);        // num_rows
   WriteBe32(base, views_addr + 12, rows_addr);
-  WriteBe64(base, rows_addr + 0, xuid ? xuid : kPlayerXuid);
+  WriteBe64(base, rows_addr + 0, xuid ? xuid : PlayerXuid());
   WriteBe32(base, rows_addr + 8, 1);         // rank
   WriteBe64(base, rows_addr + 16, 0);        // i64Rating
   std::memcpy(base + rows_addr + 24, "Player\0\0\0\0\0\0\0\0\0\0", 16);
@@ -320,23 +446,35 @@ u32 ForwardToSdk(u32 ordinal, PPCContext& ctx, u8* base) {
 }
 
 u32 ReadBe32(const u8* base, u32 guest_addr) {
+  if (guest_addr < 0x1000) {
+    return 0;
+  }
   u32 value = 0;
   std::memcpy(&value, base + guest_addr, sizeof(value));
   return __builtin_bswap32(value);
 }
 
 u64 ReadBe64(const u8* base, u32 guest_addr) {
+  if (guest_addr < 0x1000) {
+    return 0;
+  }
   u64 value = 0;
   std::memcpy(&value, base + guest_addr, sizeof(value));
   return __builtin_bswap64(value);
 }
 
 void WriteBe32(u8* base, u32 guest_addr, u32 value) {
+  if (guest_addr < 0x1000) {
+    return;
+  }
   value = __builtin_bswap32(value);
   std::memcpy(base + guest_addr, &value, sizeof(value));
 }
 
 void WriteBe64(u8* base, u32 guest_addr, u64 value) {
+  if (guest_addr < 0x1000) {
+    return;
+  }
   value = __builtin_bswap64(value);
   std::memcpy(base + guest_addr, &value, sizeof(value));
 }
@@ -457,7 +595,7 @@ u32 HandleStorageBuildServerPath(u8* base, u32 buffer_ptr) {
       user_index, xuid, storage_location, info_ptr, info_size, file_name, server_path_ptr,
       server_path_length_ptr, capacity);
   if (xuid == 0) {
-    xuid = kPlayerXuid;
+    xuid = PlayerXuid();
   }
   const std::string guest_path = FormatGuestServerPath(storage_location, xuid, file_name);
   if (guest_path.empty()) {
@@ -512,13 +650,14 @@ u32 HandleStorageDownloadToMemory(u8* base, u32 buffer_ptr, u32& extended_error,
   if (request_ptr < 0x10000 || request_size < 16) {
     return kXErrorInvalidParameter;
   }
-  const u8* req = base + request_ptr;
-  const u32 user_index = ReadBe32(req, 0);
-  const u32 path_len = ReadBe32(req, 4);
+  REXLOG_INFO("ONLINE:   req[{}]", HexDump(base, request_ptr, request_size < 160 ? request_size : 160));
+  const u32 user_index = ReadBe32(base, request_ptr + 0);
+  const u32 path_len = ReadBe32(base, request_ptr + 4);
   const std::string server_path = ReadGuestWide(base, request_ptr + 8, path_len ? path_len : 1);
   const u32 after_path = 8 + path_len * 2;
-  const u32 buffer_size = after_path + 4 <= request_size ? ReadBe32(req, after_path) : 0;
-  const u32 download_buffer = after_path + 8 <= request_size ? ReadBe32(req, after_path + 4) : 0;
+  const u32 buffer_size = after_path + 4 <= request_size ? ReadBe32(base, request_ptr + after_path) : 0;
+  const u32 download_buffer =
+      after_path + 8 <= request_size ? ReadBe32(base, request_ptr + after_path + 4) : 0;
   REXLOG_INFO(
       "ONLINE:   download user={} path_len={} path='{}' buffer_size={} buffer_addr={:#x}",
       user_index, path_len, server_path, buffer_size, download_buffer);
@@ -526,7 +665,7 @@ u32 HandleStorageDownloadToMemory(u8* base, u32 buffer_ptr, u32& extended_error,
   if (results_ptr >= 0x10000 && results_size >= sizeof(XStorageDownloadToMemoryResults)) {
     std::memset(base + results_ptr, 0, sizeof(XStorageDownloadToMemoryResults));
     auto* results = reinterpret_cast<XStorageDownloadToMemoryResults*>(base + results_ptr);
-    results->xuid_owner = kPlayerXuid;
+    results->xuid_owner = PlayerXuid();
   }
 
   // PDC_ONLINE_DL: "zeros" -> successful download of zero-filled data,
@@ -555,7 +694,7 @@ u32 HandleStorageDownloadToMemory(u8* base, u32 buffer_ptr, u32& extended_error,
     if (results_ptr >= 0x10000 && results_size >= sizeof(XStorageDownloadToMemoryResults)) {
       auto* results = reinterpret_cast<XStorageDownloadToMemoryResults*>(base + results_ptr);
       results->bytes_total = buffer_size;
-      results->xuid_owner = kPlayerXuid;
+      results->xuid_owner = PlayerXuid();
       // X_FILETIME: high_part then low_part. Use 2026-01-01 as a plausible timestamp.
       const u64 ft = 0x01DC4570F0000000ull;
       results->ft_created[0] = static_cast<u8>(ft >> 56);
@@ -633,6 +772,161 @@ std::string HexDump(const u8* base, u32 addr, u32 count) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Local LIVE session directory: a host instance writes the session info it was
+// given by XSessionCreate (0xB0010, host flag) into a shared file; a searching
+// instance reads it back and returns it as a search result. Two windows on one
+// machine can then "discover" each other.
+// ---------------------------------------------------------------------------
+
+std::string SessionDirectoryFile() {
+  const char* dir = std::getenv("PDC_ONLINE_DIR");
+  std::string d;
+  if (dir && *dir) {
+    d = dir;
+  } else {
+    const char* temp = std::getenv("TEMP");
+    d = std::string(temp && *temp ? temp : ".") + "\\pdc_protour_live";
+  }
+  return d + "\\host.txt";
+}
+
+bool WriteLiveHostSession(const u8* info60, u64 xuid, const std::string& name) {
+  const std::string path = SessionDirectoryFile();
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) {
+    REXLOG_WARN("ONLINE: could not write session directory {}", path);
+    return false;
+  }
+  std::fprintf(f, "time=%lld\nxuid=%016llx\nname=%s\ninfo=", static_cast<long long>(std::time(nullptr)),
+               static_cast<unsigned long long>(xuid), name.c_str());
+  for (int i = 0; i < 60; ++i) {
+    std::fprintf(f, "%02X", info60[i]);
+  }
+  std::fprintf(f, "\n");
+  std::fclose(f);
+  REXLOG_INFO("ONLINE: wrote session directory {}", path);
+  return true;
+}
+
+bool ReadLiveHostSession(u8* info60, u64& xuid, std::string& name) {
+  std::FILE* f = std::fopen(SessionDirectoryFile().c_str(), "rb");
+  if (!f) {
+    return false;
+  }
+  char line[512];
+  long long stamp = 0;
+  std::string infohex;
+  while (std::fgets(line, sizeof(line), f)) {
+    if (std::strncmp(line, "time=", 5) == 0) {
+      stamp = std::atoll(line + 5);
+    } else if (std::strncmp(line, "xuid=", 5) == 0) {
+      xuid = std::strtoull(line + 5, nullptr, 16);
+    } else if (std::strncmp(line, "name=", 5) == 0) {
+      name = line + 5;
+      while (!name.empty() && (name.back() == '\n' || name.back() == '\r')) {
+        name.pop_back();
+      }
+    } else if (std::strncmp(line, "info=", 5) == 0) {
+      infohex = line + 5;
+    }
+  }
+  std::fclose(f);
+  if (infohex.size() < 120) {
+    return false;
+  }
+  const long long now = static_cast<long long>(std::time(nullptr));
+  if (now - stamp > 300) {
+    return false;
+  }
+  auto hexval = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return 0;
+  };
+  for (int i = 0; i < 60; ++i) {
+    info60[i] = static_cast<u8>((hexval(infohex[i * 2]) << 4) | hexval(infohex[i * 2 + 1]));
+  }
+  return true;
+}
+
+void HandleXgiSessionCreate(u8* base, u32 buffer_ptr) {
+  if (buffer_ptr < 0x10000) {
+    return;
+  }
+  const u32 flags = ReadBe32(base, buffer_ptr + 4);
+  const u32 info_ptr = ReadBe32(base, buffer_ptr + 20);
+  const u32 nonce_ptr = ReadBe32(base, buffer_ptr + 24);
+  const bool host = (flags & 1) != 0;
+  if (!host || info_ptr < 0x10000) {
+    return;
+  }
+  // Build a plausible host XSESSION_INFO: XNKID, XNADDR (loopback: on one machine both
+  // windows reach each other over 127.0.0.1), XNKEY. XNADDR is at +8, XNKEY at +0x2C.
+  u64 seed = static_cast<u64>(std::time(nullptr)) ^ (PlayerXuid() * 0x9E3779B97F4A7C15ull);
+  auto next = [&seed]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+  };
+  u8 info[60] = {};
+  auto put32 = [&info](int off, u32 v) {
+    info[off + 0] = static_cast<u8>(v >> 24);
+    info[off + 1] = static_cast<u8>(v >> 16);
+    info[off + 2] = static_cast<u8>(v >> 8);
+    info[off + 3] = static_cast<u8>(v);
+  };
+  auto put16 = [&info](int off, u32 v) {
+    info[off + 0] = static_cast<u8>(v >> 8);
+    info[off + 1] = static_cast<u8>(v);
+  };
+  for (int i = 0; i < 8; i += 4) {
+    put32(i, static_cast<u32>(next()));
+  }
+  const char* adv = std::getenv("PDC_ONLINE_ADVERTISE_IP");
+  u32 ip = 0x7F000001u;
+  if (adv && *adv) {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (std::sscanf(adv, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+      ip = (a << 24) | (b << 16) | (c << 8) | d;
+    }
+  }
+  put32(8, ip);
+  put32(12, ip);
+  put16(16, 3074);
+  const u64 xuid = PlayerXuid();
+  info[18] = 0x02;
+  info[19] = 0x00;
+  for (int i = 0; i < 4; ++i) {
+    info[20 + i] = static_cast<u8>(xuid >> (24 - i * 8));
+  }
+  info[24] = 0x01;
+  for (int i = 0; i < 16; ++i) {
+    info[0x2C + i] = static_cast<u8>(next() & 0xFF);
+  }
+  std::memcpy(base + info_ptr, info, 60);
+  if (nonce_ptr >= 0x10000) {
+    const u64 nonce = next();
+    WriteBe64(base, nonce_ptr, nonce);
+  }
+  REXLOG_INFO("ONLINE: XGI XSessionCreate host: filled session info at {:#x} [{}]", info_ptr,
+              HexDump(base, info_ptr, 60));
+  WriteLiveHostSession(info, PlayerXuid(), PlayerName());
+}
+
+void HandleXgiSessionDelete(u8* base, u32 buffer_ptr) {
+  if (buffer_ptr < 0x10000) {
+    return;
+  }
+  const std::string path = SessionDirectoryFile();
+  std::remove(path.c_str());
+  REXLOG_INFO("ONLINE: XGI XSessionDelete: removed session directory {}", path);
+}
+
 void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   if (buffer_ptr < 0x10000) {
     return;
@@ -659,8 +953,15 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   if (ctx_ptr >= 0x10000) {
     REXLOG_INFO("ONLINE:   ctx   [{}]", HexDump(base, ctx_ptr, num_ctx * 8));
   }
+  // Prefer a real host session advertised in the local directory; fall back to the synthetic
+  // session (PDC_ONLINE_SEARCH=fake) when nobody is hosting.
+  u8 host_info[60] = {};
+  u64 host_xuid = 0;
+  std::string host_name;
+  const bool have_host = ReadLiveHostSession(host_info, host_xuid, host_name);
   const char* mode = std::getenv("PDC_ONLINE_SEARCH");
-  if (!mode || std::strcmp(mode, "fake") != 0) {
+  const bool fake = mode && std::strcmp(mode, "fake") == 0;
+  if (!have_host && !fake) {
     return;
   }
   if (results_ptr < 0x10000 || results_size < 0x64) {
@@ -674,18 +975,24 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   WriteBe32(base, header_addr + 0, 1);              // search_results_count
   WriteBe32(base, header_addr + 4, result_addr);    // search_results_ptr
   // XSESSION_SEARCHRESULT: XSESSION_INFO (0x3C) + slot counts + props/ctx.
-  static const u8 kSessionId[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
-  std::memcpy(base + result_addr + 0, kSessionId, 8);
-  // XNADDR @8: ina, inaOnline, wPortOnline, abEnet[6], abOnline[6]
-  WriteBe32(base, result_addr + 8, 0x0A000001u);   // ina = 10.0.0.1
-  WriteBe32(base, result_addr + 12, 0x0A000001u);  // inaOnline = 10.0.0.1
-  WriteBe32(base, result_addr + 16, 3074u << 16);  // wPortOnline (BE u16 at +16)
-  static const u8 kMac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
-  std::memcpy(base + result_addr + 18, kMac, 6);
-  static const u8 kOnline[6] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
-  std::memcpy(base + result_addr + 24, kOnline, 6);
-  for (u32 i = 0; i < 16; ++i) {
-    base[result_addr + 0x2C + i] = static_cast<u8>(0x10 + i);  // keyExchangeKey
+  if (have_host) {
+    std::memcpy(base + result_addr, host_info, 60);
+    REXLOG_INFO("ONLINE:   using local host session xuid={:016X} name='{}' info=[{}]", host_xuid,
+                host_name, HexDump(base, result_addr, 60));
+  } else {
+    static const u8 kSessionId[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    std::memcpy(base + result_addr + 0, kSessionId, 8);
+    // XNADDR @8: ina, inaOnline, wPortOnline, abEnet[6], abOnline[20]
+    WriteBe32(base, result_addr + 8, 0x0A000001u);   // ina = 10.0.0.1
+    WriteBe32(base, result_addr + 12, 0x0A000001u);  // inaOnline = 10.0.0.1
+    WriteBe32(base, result_addr + 16, 3074u << 16);  // wPortOnline (BE u16 at +16)
+    static const u8 kMac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+    std::memcpy(base + result_addr + 18, kMac, 6);
+    static const u8 kOnline[20] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
+    std::memcpy(base + result_addr + 24, kOnline, 20);
+    for (u32 i = 0; i < 16; ++i) {
+      base[result_addr + 0x2C + i] = static_cast<u8>(0x10 + i);  // keyExchangeKey
+    }
   }
   WriteBe32(base, result_addr + 0x3C, 1);  // open_public_slots
   WriteBe32(base, result_addr + 0x40, 0);  // open_private_slots
@@ -701,8 +1008,8 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   if (props_ptr >= 0x10000 && num_props) {
     std::memcpy(base + props_dst, base + props_ptr, num_props * 24);
   }
-  REXLOG_INFO("ONLINE:   wrote fake search result (result={:#x} ctx={:#x} props={:#x})",
-              result_addr, ctx_dst, props_dst);
+  REXLOG_INFO("ONLINE:   wrote search result ({}) result={:#x} ctx={:#x} props={:#x}",
+              have_host ? "local host" : "fake", result_addr, ctx_dst, props_dst);
 }
 
 u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base,
@@ -778,9 +1085,9 @@ REX_HOOK_RAW(__imp__XamUserGetSigninInfo) {
     ctx.r3.u64 = kXErrorNoSuchUser;
     return;
   }
-  WriteBe64(base, info_ptr, kPlayerXuid);
+  WriteBe64(base, info_ptr, PlayerXuid());
   WriteBe32(base, info_ptr + 12, kSignedInToLive);
-  std::memcpy(info + 24, "Player", 6);
+  WriteGuestWide(base, info_ptr + 24, PlayerName(), 16);
   ctx.r3.u64 = kXErrorSuccess;
 }
 
@@ -800,6 +1107,52 @@ REX_HOOK_RAW(__imp__XamUserCheckPrivilege) {
     return;
   }
   WriteBe32(base, out_ptr, 1);
+  ctx.r3.u64 = kXErrorSuccess;
+}
+
+constexpr u32 kOrdinalXamUserGetXUID = 0x020A;
+constexpr u32 kOrdinalXamUserGetGamerTag = 0x020C;
+constexpr u32 kOrdinalXamUserGetName = 0x020E;
+
+REX_HOOK_RAW(__imp__XamUserGetXUID) {
+  const u32 user_index = ctx.r3.u32;
+  const u32 xuid_ptr = ctx.r5.u32;
+  if (!ExperimentEnabled() || user_index != 0 || xuid_ptr < 0x10000) {
+    ForwardToSdk(kOrdinalXamUserGetXUID, ctx, base);
+    return;
+  }
+  WriteBe64(base, xuid_ptr, PlayerXuid());
+  ctx.r3.u64 = kXErrorSuccess;
+}
+
+REX_HOOK_RAW(__imp__XamUserGetGamerTag) {
+  const u32 user_index = ctx.r3.u32;
+  const u32 buffer = ctx.r4.u32;
+  const u32 buffer_len = ctx.r5.u32;
+  if (!ExperimentEnabled() || user_index != 0 || buffer < 0x10000) {
+    ForwardToSdk(kOrdinalXamUserGetGamerTag, ctx, base);
+    return;
+  }
+  WriteGuestWide(base, buffer, PlayerName(), buffer_len < 16 ? buffer_len : 16);
+  ctx.r3.u64 = kXErrorSuccess;
+}
+
+REX_HOOK_RAW(__imp__XamUserGetName) {
+  const u32 user_index = ctx.r3.u32;
+  const u32 buffer = ctx.r4.u32;
+  const u32 buffer_len = ctx.r5.u32;
+  if (!ExperimentEnabled() || user_index != 0 || buffer < 0x10000) {
+    ForwardToSdk(kOrdinalXamUserGetName, ctx, base);
+    return;
+  }
+  const std::string& name = PlayerName();
+  const u32 n = buffer_len ? (name.size() < buffer_len - 1 ? static_cast<u32>(name.size()) : buffer_len - 1) : 0;
+  for (u32 i = 0; i < n; ++i) {
+    base[buffer + i] = static_cast<u8>(name[i]);
+  }
+  if (buffer_len) {
+    base[buffer + n] = 0;
+  }
   ctx.r3.u64 = kXErrorSuccess;
 }
 
@@ -833,6 +1186,12 @@ void TraceOnlineState(u8* base) {
       for (u32 a = 0x82113B00u; a < 0x82114300u; a += 0x40u) {
         REXLOG_INFO("ONLINE TBL: {:#x}: {}", a, HexDump(base, a, 0x40));
       }
+      // Title notification pump table (sub_822B5318) at 0x826A5698: {id, cb1, cb2}.
+      for (u32 a = 0x826A5600u; a < 0x826A5A00u; a += 0x20u) {
+        REXLOG_INFO("ONLINE NTF: {:#x}: {}", a, HexDump(base, a, 0x20));
+      }
+      const u32 main_handle = ReadBe32(base, 0x828559B0);
+      REXLOG_INFO("ONLINE NTF: main handle at 0x828559B0 = {:#x}", main_handle);
     }
   }
   // Experimental: force the dialog's "connection complete" gate (state 5 -> 6) to see how the
@@ -944,6 +1303,10 @@ REX_HOOK_RAW(__imp__XMsgInProcessCall) {
     ctx.r3.u64 = HandleXLiveBase(message, arg1, arg2, base, extended_error, overlapped_length);
     return;
   }
+  if (ExperimentEnabled() && app == kXgiAppId && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE: XMsgInProcessCall XGI msg=0x{:08X} lr={:#x}", message, ctx.lr);
+    LogXgiMessage(base, message, arg1);
+  }
   ForwardToSdk(kOrdinalXMsgInProcessCall, ctx, base);
 }
 
@@ -962,6 +1325,15 @@ REX_HOOK_RAW(__imp__XMsgStartIORequest) {
   }
   if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgSessionSearchEx) {
     HandleXgiSessionSearchEx(base, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && message == 0x000B0010) {
+    HandleXgiSessionCreate(base, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && message == 0x000B0011) {
+    HandleXgiSessionDelete(base, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && std::getenv("PDC_ONLINE_TRACE")) {
+    LogXgiMessage(base, message, buffer_ptr);
   }
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
     REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
@@ -1002,6 +1374,15 @@ REX_HOOK_RAW(__imp__XMsgStartIORequestEx) {
   }
   if (ExperimentEnabled() && app == kXgiAppId && message == kXgiMsgSessionSearchEx) {
     HandleXgiSessionSearchEx(base, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && message == 0x000B0010) {
+    HandleXgiSessionCreate(base, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && message == 0x000B0011) {
+    HandleXgiSessionDelete(base, buffer_ptr);
+  }
+  if (ExperimentEnabled() && app == kXgiAppId && std::getenv("PDC_ONLINE_TRACE")) {
+    LogXgiMessage(base, message, buffer_ptr);
   }
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
     REXLOG_INFO("ONLINE: XMsgStartIORequest caller lr={:#x}", ctx.lr);
@@ -1118,4 +1499,418 @@ REX_HOOK_RAW(sub_82219860) {
                 ctx.r5.u32, static_cast<u32>(ctx.lr));
   }
   __imp__sub_82219860(ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// Notification pump tracing: the title calls XNotifyGetNext(handle, match_id, &id, &param)
+// from its own pump (sub_822B5318). Log what it dequeues so we know which notification
+// IDs its online UI listens to (PDC_ONLINE_TRACE=1).
+// ---------------------------------------------------------------------------
+
+constexpr u32 kOrdinalXamNotifyCreateListener = 0x28A;
+constexpr u32 kOrdinalXNotifyGetNext = 0x28B;
+
+REX_HOOK_RAW(__imp__XamNotifyCreateListener) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr) {
+    REXLOG_INFO("ONLINE NTF: XamNotifyCreateListener mask={:#x} max_version={} lr={:#x}",
+                ctx.r3.u64, ctx.r5.u32, static_cast<u32>(ctx.lr));
+  }
+  ForwardToSdk(kOrdinalXamNotifyCreateListener, ctx, base);
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr) {
+    REXLOG_INFO("ONLINE NTF:   -> handle {:#x}", ctx.r3.u32);
+  }
+}
+
+REX_HOOK_RAW(__imp__XNotifyGetNext) {
+  const u32 handle = ctx.r3.u32;
+  const u32 match_id = ctx.r4.u32;
+  const u32 id_ptr = ctx.r5.u32;
+  const u32 param_ptr = ctx.r6.u32;
+  ForwardToSdk(kOrdinalXNotifyGetNext, ctx, base);
+  const u32 ret = ctx.r3.u32;
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr && ret != 0) {
+    REXLOG_INFO("ONLINE NTF: XNotifyGetNext handle={:#x} match={:#x} -> id={:#x} param={:#x} lr={:#x}",
+                handle, match_id, id_ptr >= 0x10000 ? ReadBe32(base, id_ptr) : 0,
+                param_ptr >= 0x10000 ? ReadBe32(base, param_ptr) : 0, static_cast<u32>(ctx.lr));
+  }
+}
+
+// Event dispatch trampoline (calls registered listener [r6+4](&local, r4, r5)).
+REX_DETOUR(sub_8220E218, void, (PPCContext& ctx, u32 a, u32 b, u32 c)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    u8* base = REX_RUNTIME()->GetMembase().GetBase();
+    REXLOG_INFO("ONLINE SM: sub_8220E218 r3={:#x} r4={:#x} r5={:#x} r6={:#x} r7={:#x} lr={:#x}", a, b,
+                c, ctx.r6.u32, ctx.r7.u32, static_cast<u32>(ctx.lr));
+    if (c >= 0x10000) {
+      REXLOG_INFO("ONLINE SM:   r5 payload [{}]", HexDump(base, c, 0xE8));
+    }
+    if (ctx.r6.u32 >= 0x10000) {
+      REXLOG_INFO("ONLINE SM:   r6 struct [{}]", HexDump(base, ctx.r6.u32, 0x20));
+    }
+  }
+  original(ctx, a, b, c);
+}
+
+// XOnline operation completion callback (dispatches to the object listener, e.g. event 0xE8).
+REX_DETOUR(sub_8220F618, void, (PPCContext& ctx, u32 a, u32 b, u32 c, u32 d, u32 e)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_8220F618 r3={:#x} r4={:#x} r5={:#x} r6={:#x} r7={:#x} lr={:#x}", a,
+                b, c, d, e, static_cast<u32>(ctx.lr));
+    u8* base = REX_RUNTIME()->GetMembase().GetBase();
+    REXLOG_INFO("ONLINE SM:   obj [{}]", a >= 0x10000 ? HexDump(base, a, 0x40) : std::string());
+  }
+  original(ctx, a, b, c, d, e);
+}
+
+// ---------------------------------------------------------------------------
+// Network tracing (PDC_ONLINE_TRACE=1): log socket / XNet calls so the peer
+// transport and any XOnline service connections can be followed.
+// ---------------------------------------------------------------------------
+
+constexpr u32 kOrdNetDllSocket = 0x03;
+constexpr u32 kOrdNetDllClosesocket = 0x04;
+constexpr u32 kOrdNetDllBind = 0x0B;
+constexpr u32 kOrdNetDllConnect = 0x0C;
+constexpr u32 kOrdNetDllListen = 0x0D;
+constexpr u32 kOrdNetDllAccept = 0x0E;
+constexpr u32 kOrdNetDllSelect = 0x0F;
+constexpr u32 kOrdNetDllRecv = 0x12;
+constexpr u32 kOrdNetDllRecvfrom = 0x14;
+constexpr u32 kOrdNetDllSend = 0x16;
+constexpr u32 kOrdNetDllSendto = 0x18;
+constexpr u32 kOrdNetDllXNetStartup = 0x33;
+constexpr u32 kOrdNetDllXNetCreateKey = 0x36;
+constexpr u32 kOrdNetDllXNetRegisterKey = 0x37;
+constexpr u32 kOrdNetDllXNetUnregisterKey = 0x38;
+constexpr u32 kOrdNetDllXNetXnAddrToInAddr = 0x39;
+constexpr u32 kOrdNetDllXNetInAddrToString = 0x3E;
+constexpr u32 kOrdNetDllXNetQosListen = 0x45;
+constexpr u32 kOrdNetDllXNetQosServiceLookup = 0x47;
+constexpr u32 kOrdNetDllXNetGetTitleXnAddr = 0x49;
+
+bool NetTraceEnabled() {
+  static const bool trace = ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr;
+  return trace;
+}
+
+std::string FormatXsockaddr(const u8* base, u32 ptr) {
+  if (ptr < 0x10000) {
+    return "(null)";
+  }
+  char buf[96];
+  const u32 family = (static_cast<u32>(base[ptr]) << 8) | base[ptr + 1];
+  const u32 port = (static_cast<u32>(base[ptr + 2]) << 8) | base[ptr + 3];
+  std::snprintf(buf, sizeof(buf), "fam=%u %u.%u.%u.%u:%u", family, base[ptr + 4], base[ptr + 5],
+                base[ptr + 6], base[ptr + 7], port);
+  return buf;
+}
+
+REX_HOOK_RAW(__imp__NetDll_socket) {
+  ForwardToSdk(kOrdNetDllSocket, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: socket(af={}, type={}, proto={}) -> {:#x}", ctx.r4.u32, ctx.r5.u32,
+                ctx.r6.u32, ctx.r3.u32);
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_closesocket) {
+  ForwardToSdk(kOrdNetDllClosesocket, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: closesocket({:#x}) -> {}", ctx.r4.u32, static_cast<i32>(ctx.r3.u32));
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_bind) {
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: bind(sock={:#x}, {})", ctx.r4.u32, FormatXsockaddr(base, ctx.r5.u32));
+  }
+  ForwardToSdk(kOrdNetDllBind, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET:   bind -> {}", static_cast<i32>(ctx.r3.u32));
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_connect) {
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: connect(sock={:#x}, {})", ctx.r4.u32, FormatXsockaddr(base, ctx.r5.u32));
+  }
+  ForwardToSdk(kOrdNetDllConnect, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET:   connect -> {}", static_cast<i32>(ctx.r3.u32));
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_listen) {
+  ForwardToSdk(kOrdNetDllListen, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: listen(sock={:#x}, backlog={}) -> {}", ctx.r4.u32, ctx.r5.u32,
+                static_cast<i32>(ctx.r3.u32));
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_accept) {
+  const u32 sock = ctx.r4.u32;
+  const u32 addr_ptr = ctx.r5.u32;
+  ForwardToSdk(kOrdNetDllAccept, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: accept(sock={:#x}) -> {:#x} peer={}", sock, ctx.r3.u32,
+                ctx.r3.u32 != 0xFFFFFFFFu && addr_ptr >= 0x10000 ? FormatXsockaddr(base, addr_ptr)
+                                                                 : "-");
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_select) {
+  const u32 nfds = ctx.r4.u32;
+  const u32 readfds = ctx.r5.u32;
+  const u32 writefds = ctx.r6.u32;
+  const u32 exceptfds = ctx.r7.u32;
+  const u32 timeout = ctx.r8.u32;
+  u32 rcount = 0, rfd0 = 0, wcount = 0, wfd0 = 0;
+  if (NetTraceEnabled()) {
+    if (readfds >= 0x10000) {
+      rcount = ReadBe32(base, readfds);
+      rfd0 = ReadBe32(base, readfds + 4);
+    }
+    if (writefds >= 0x10000) {
+      wcount = ReadBe32(base, writefds);
+      wfd0 = ReadBe32(base, writefds + 4);
+    }
+  }
+  ForwardToSdk(kOrdNetDllSelect, ctx, base);
+  if (NetTraceEnabled() && static_cast<i32>(ctx.r3.u32) != 0) {
+    REXLOG_INFO("ONLINE NET: select(nfds={}, r={}#{:#x}, w={}#{:#x}, x={:#x}, t={:#x}) -> {} rret={}#{:#x} wret={}#{:#x}",
+                nfds, rcount, rfd0, wcount, wfd0, exceptfds, timeout,
+                static_cast<i32>(ctx.r3.u32), readfds >= 0x10000 ? ReadBe32(base, readfds) : 0,
+                readfds >= 0x10000 ? ReadBe32(base, readfds + 4) : 0,
+                writefds >= 0x10000 ? ReadBe32(base, writefds) : 0,
+                writefds >= 0x10000 ? ReadBe32(base, writefds + 4) : 0);
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_send) {
+  const u32 sock = ctx.r4.u32;
+  const u32 buf = ctx.r5.u32;
+  const u32 len = ctx.r6.u32;
+  const u32 flags = ctx.r7.u32;
+  ForwardToSdk(kOrdNetDllSend, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: send(sock={:#x}, len={}, flags={:#x}) -> {} [{}]", sock, len, flags,
+                static_cast<i32>(ctx.r3.u32), buf >= 0x10000 ? HexDump(base, buf, len < 48 ? len : 48) : "");
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_recv) {
+  const u32 sock = ctx.r4.u32;
+  const u32 buf = ctx.r5.u32;
+  const u32 len = ctx.r6.u32;
+  const u32 flags = ctx.r7.u32;
+  ForwardToSdk(kOrdNetDllRecv, ctx, base);
+  if (NetTraceEnabled()) {
+    const i32 ret = static_cast<i32>(ctx.r3.u32);
+    REXLOG_INFO("ONLINE NET: recv(sock={:#x}, len={}, flags={:#x}) -> {} [{}]", sock, len, flags, ret,
+                ret > 0 && buf >= 0x10000 ? HexDump(base, buf, ret < 48 ? ret : 48) : "");
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_sendto) {
+  const u32 sock = ctx.r4.u32;
+  const u32 buf = ctx.r5.u32;
+  const u32 len = ctx.r6.u32;
+  const u32 flags = ctx.r7.u32;
+  const u32 to = ctx.r8.u32;
+  const u32 tolen = ctx.r9.u32;
+  ForwardToSdk(kOrdNetDllSendto, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: sendto(sock={:#x}, len={}, flags={:#x}, to={}/{}) -> {} [{}]", sock, len,
+                flags, tolen, FormatXsockaddr(base, to), static_cast<i32>(ctx.r3.u32),
+                buf >= 0x10000 ? HexDump(base, buf, len < 48 ? len : 48) : "");
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_recvfrom) {
+  const u32 sock = ctx.r4.u32;
+  const u32 buf = ctx.r5.u32;
+  const u32 len = ctx.r6.u32;
+  const u32 flags = ctx.r7.u32;
+  const u32 from = ctx.r8.u32;
+  const u32 fromlen = ctx.r9.u32;
+  ForwardToSdk(kOrdNetDllRecvfrom, ctx, base);
+  if (NetTraceEnabled()) {
+    const i32 ret = static_cast<i32>(ctx.r3.u32);
+    REXLOG_INFO("ONLINE NET: recvfrom(sock={:#x}, len={}, flags={:#x}) -> {} from={} [{}]", sock, len,
+                flags, ret, from >= 0x10000 ? FormatXsockaddr(base, from) : "-",
+                ret > 0 && buf >= 0x10000 ? HexDump(base, buf, ret < 48 ? ret : 48) : "");
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetStartup) {
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: XNetStartup(params={:#x})", ctx.r4.u32);
+  }
+  ForwardToSdk(kOrdNetDllXNetStartup, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET:   XNetStartup -> {}", static_cast<i32>(ctx.r3.u32));
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetGetTitleXnAddr) {
+  const u32 addr_ptr = ctx.r4.u32;
+  ForwardToSdk(kOrdNetDllXNetGetTitleXnAddr, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: XNetGetTitleXnAddr(ptr={:#x}) -> {:#x} [{}]", addr_ptr, ctx.r3.u32,
+                addr_ptr >= 0x10000 ? HexDump(base, addr_ptr, 0x24) : "");
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetXnAddrToInAddr) {
+  const u32 xn_addr = ctx.r4.u32;
+  const u32 xid = ctx.r5.u32;
+  const u32 in_addr = ctx.r6.u32;
+  ForwardToSdk(kOrdNetDllXNetXnAddrToInAddr, ctx, base);
+  if (NetTraceEnabled()) {
+    static u32 count = 0;
+    if (count++ < 40) {
+      REXLOG_INFO("ONLINE NET: XNetXnAddrToInAddr(xn=[{}], in={:#x}) -> {} in={:#x}",
+                  xn_addr >= 0x10000 ? HexDump(base, xn_addr, 0x24) : "", in_addr,
+                  static_cast<i32>(ctx.r3.u32), in_addr >= 0x10000 ? ReadBe32(base, in_addr) : 0);
+    }
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetCreateKey) {
+  const u32 kid = ctx.r4.u32;
+  const u32 key = ctx.r5.u32;
+  ForwardToSdk(kOrdNetDllXNetCreateKey, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: XNetCreateKey -> {:#x} kid=[{}] key=[{}]", ctx.r3.u32,
+                kid >= 0x10000 ? HexDump(base, kid, 8) : "",
+                key >= 0x10000 ? HexDump(base, key, 16) : "");
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetRegisterKey) {
+  const u32 kid = ctx.r4.u32;
+  const u32 key = ctx.r5.u32;
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: XNetRegisterKey kid=[{}] key=[{}]",
+                kid >= 0x10000 ? HexDump(base, kid, 8) : "",
+                key >= 0x10000 ? HexDump(base, key, 16) : "");
+  }
+  ForwardToSdk(kOrdNetDllXNetRegisterKey, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET:   XNetRegisterKey -> {}", static_cast<i32>(ctx.r3.u32));
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetUnregisterKey) {
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: XNetUnregisterKey kid=[{}]",
+                ctx.r4.u32 >= 0x10000 ? HexDump(base, ctx.r4.u32, 8) : "");
+  }
+  ForwardToSdk(kOrdNetDllXNetUnregisterKey, ctx, base);
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetQosListen) {
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: XNetQosListen(id={:#x}, data={:#x}, size={}, a5={:#x}, flags={:#x})",
+                ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32);
+  }
+  ForwardToSdk(kOrdNetDllXNetQosListen, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET:   XNetQosListen -> {:#x}", ctx.r3.u32);
+  }
+}
+
+REX_HOOK_RAW(__imp__NetDll_XNetQosServiceLookup) {
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET: XNetQosServiceLookup(r4={:#x}, r5={:#x}, r6={:#x})", ctx.r4.u32,
+                ctx.r5.u32, ctx.r6.u32);
+  }
+  ForwardToSdk(kOrdNetDllXNetQosServiceLookup, ctx, base);
+  if (NetTraceEnabled()) {
+    REXLOG_INFO("ONLINE NET:   XNetQosServiceLookup -> {:#x}", ctx.r3.u32);
+  }
+}
+
+REX_DETOUR(sub_822BD190, u32, (PPCContext& ctx, u32 player)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    u8* base = REX_RUNTIME()->GetMembase().GetBase();
+    REXLOG_INFO("ONLINE SM: sub_822BD190 player={:#x} xuid={:#x} lr={:#x}", player,
+                player >= 0x10000 ? ReadBe64(base, player) : 0, static_cast<u32>(ctx.lr));
+  }
+  return original(ctx, player);
+}
+
+REX_DETOUR(sub_822BEDC0, u32, (PPCContext& ctx, u32 a, u32 b)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_822BEDC0 a={:#x} b={:#x} lr={:#x}", a, b,
+                static_cast<u32>(ctx.lr));
+  }
+  return original(ctx, a, b);
+}
+
+REX_DETOUR(sub_822BECE0, u32, (PPCContext& ctx, u32 a)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_822BECE0 a={:#x} lr={:#x}", a, static_cast<u32>(ctx.lr));
+  }
+  return original(ctx, a);
+}
+
+REX_DETOUR(sub_82212100, void, (PPCContext& ctx, u32 dst, u32 a, u32 payload, u32 slot, u32 flag)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_82212100 dst={:#x} a={:#x} payload={:#x} slot={} flag={} lr={:#x}",
+                dst, a, payload, slot, flag, static_cast<u32>(ctx.lr));
+  }
+  original(ctx, dst, a, payload, slot, flag);
+}
+
+// Adds a player to the selected session object (gsel): calls JoinLocal/JoinRemote.
+REX_DETOUR(sub_822194B0, u32, (PPCContext& ctx, u32 desc)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    u8* base = REX_RUNTIME()->GetMembase().GetBase();
+    REXLOG_INFO("ONLINE SM: sub_822194B0 entry desc={:#x} xuid={:#x} slot={} lr={:#x}", desc,
+                desc >= 0x10000 ? ReadBe64(base, desc + 168) : 0,
+                desc >= 0x10000 ? ReadBe32(base, desc + 160) : 0, static_cast<u32>(ctx.lr));
+  }
+  u32 ret = original(ctx, desc);
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_822194B0 ret={:#x} desc[{}]", ret,
+                desc >= 0x10000 ? HexDump(REX_RUNTIME()->GetMembase().GetBase(), desc, 0x30) : std::string());
+  }
+  return ret;
+}
+
+constexpr u32 kOrdinalXamSessionCreateHandle = 0x316;
+constexpr u32 kOrdinalXamSessionRefObjByHandle = 0x317;
+
+REX_HOOK_RAW(__imp__XamSessionCreateHandle) {
+  const u32 out_ptr = ctx.r3.u32;
+  ForwardToSdk(kOrdinalXamSessionCreateHandle, ctx, base);
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: XamSessionCreateHandle(out={:#x}) -> {:#x} handle={:#x} lr={:#x}",
+                out_ptr, ctx.r3.u32, out_ptr >= 0x10000 ? ReadBe32(base, out_ptr) : 0,
+                static_cast<u32>(ctx.lr));
+  }
+}
+
+REX_HOOK_RAW(__imp__XamSessionRefObjByHandle) {
+  const u32 handle = ctx.r3.u32;
+  const u32 out_ptr = ctx.r4.u32;
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: XamSessionRefObjByHandle(handle={:#x}, out={:#x}) lr={:#x}", handle,
+                out_ptr, static_cast<u32>(ctx.lr));
+  }
+  ForwardToSdk(kOrdinalXamSessionRefObjByHandle, ctx, base);
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM:   -> {:#x} obj={:#x}", ctx.r3.u32,
+                out_ptr >= 0x10000 ? ReadBe32(base, out_ptr) : 0);
+  }
+}
+
+REX_DETOUR(sub_8262ED90, void, (PPCContext& ctx, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f)) {
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
+    REXLOG_INFO("ONLINE SM: sub_8262ED90 r3={:#x} r4={:#x} r5={:#x} r6={:#x} r7={:#x} lr={:#x}", a,
+                b, c, d, e, static_cast<u32>(ctx.lr));
+  }
+  original(ctx, a, b, c, d, e, f);
 }

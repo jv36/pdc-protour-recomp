@@ -1,10 +1,58 @@
 # Online / Xbox LIVE — research notes (branch `online`)
 
-**Status: the title connects to a (faked) Xbox LIVE, enters the Online Menu and runs its
-matchmaking search. An actual 1v1 match is not playable yet.** This branch holds the research
-and the experimental hooks. `main` is untouched and remains the known-good offline build.
+**Status: two instances on one PC now find each other, join the same session and both reach
+the online *Match Settings* lobby. The match itself does not start yet.** This branch holds the
+research and experimental hooks. `main` is untouched and remains the known-good offline build.
 
-## Current progress (with `PDC_ONLINE_EXPERIMENT=1`)
+## Two-window lobby (latest)
+
+With `PDC_ONLINE_EXPERIMENT=1`, the online layer is now understood well enough to run two
+instances side by side (`.tools/two_instances.ps1`):
+
+- **Peer protocol is the title's own, over TCP port 27010.** It is *not* XNK/Winsock peer
+  transport. When a session is created/joined, the title opens a TCP listener on
+  `0.0.0.0:27010`, calls `XNetQosListen`, reads its own address via `XNetGetTitleXnAddr`
+  (SDK returns `127.0.0.1`) and **connects to itself** (`XSessionCreate` → `sub_8220DD50` →
+  `sub_8220F918` → `connect(ip, 27010)`), sending a framed stream:
+  `{u16 type, u16 size_be, u32 checksum}` + payload. First message is type `0xF000` with a
+  236-byte payload `[u32 5][232-byte player descriptor]` (XUID, XNADDR, gamertag, ...). The
+  receiver parses it (`sub_8220F488`) and dispatches the "player joined" event (`0xE8` =
+  payload size - 4) to `sub_82215460`, which adds the player to the selected game (`gsel`)
+  via `sub_822194B0` → `sub_822BD190` → `XSessionJoinLocal` (`0xB0012`, xuid array null) or
+  `XSessionJoinRemote` (`0xB0012` with xuid array).
+- **Search result → join**: a `XSessionSearchEx` result's host `XNADDR` is converted to
+  `ip:27010` (`sub_822BCF48` → `XNetXnAddrToInAddr`-like helper), and the joiner's
+  `sub_822160E0` calls `sub_8220DD50` to connect and send its own `0xF000` descriptor. When
+  the host's server accepts and its reply reaches the joiner, the joiner's dialog object
+  (`uobj`) advances `[uobj+48]` 1→2→4, `uflag` (`0x826BC1FC`) becomes 1, the connect gate
+  passes (`state 5 → state 6`), `XSessionJoinRemote` adds the host and the joiner enters
+  `state 2` (lobby).
+- **Session directory** (`PDC_ONLINE_DIR`, default `%TEMP%\pdc_protour_live\host.txt`): a host
+  `XSessionCreate` (flags bit 0 = host) gets a synthetic 60-byte `XSESSION_INFO` (XNKID,
+  loopback XNADDR, XNKEY) filled by the hook and written to `host.txt`; `XSessionSearchEx`
+  returns it as the search result (falling back to the old `PDC_ONLINE_SEARCH=fake` result
+  only when nobody is hosting). `XSessionDelete` removes it.
+- **Identity per instance**: `PDC_ONLINE_XUID` (hex) and `PDC_ONLINE_NAME` feed
+  `XamUserGetXUID` / `XamUserGetGamerTag` / `XamUserGetName` / `XamUserGetSigninInfo`, so the
+  two windows are *Host* and *Guest* instead of the same player. The title builds its 232-byte
+  player descriptor in `sub_82212070` + `sub_8221A708` (XUID, XNADDR from
+  `XNetGetTitleXnAddr`, NAT type via `0x58006`, gamertag from `sub_823BD058`/global string).
+- **Observed result**: Host (Create Private Match) and Guest (Quick Match → Search) both show
+  *Match Settings* listing **Host** and **Guest** with "The match will start in 60 seconds"
+  countdown and "When both players are ready the match will start immediately".
+- The title also talks XGI `SetContext` (`0x800A=1`, `0x800B=0`) and `SetProperty`
+  (`0x10000001=5<<16`, `0x10000002`, `0x10000034..37`, `0x10000005`) just before creating the
+  session; the loopback stream carries a `0x0058`-byte type-0 session snapshot after join.
+- `PDC_ONLINE_SCAN=1` dumps the title's notification-pump handler table (`0x826A5698`) and
+  UI/dispatch tables (`0x82113B00..`). XNotificationKeys in the pump table include
+  `0x02000001` (LIVE connection changed), `0x02000003` (link state), `0x04000001..3`,
+  `0x06000003`, `0x0A000001..3`, `0x0E040002`.
+
+**Next**: let the 60 s lobby countdown expire / ready up and follow the XGI messages that
+start the match (`0xB001A` arbitration, `0xB0014` start, ...); make both windows agree on
+session start; then follow the gameplay traffic (still over the same TCP stream?).
+
+## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 
 The gated hooks now take the title through its whole LIVE connection sequence and into the
 online menu:
@@ -207,10 +255,15 @@ there, `Tested Locally = ?`).
 $env:PDC_ONLINE_EXPERIMENT = "1"   # enable the hooks (without it the branch behaves like main)
 $env:PDC_ONLINE_DL = "zeros"       # serve a 24-byte zero GameCompletion.dat (else FILE_NOT_FOUND)
 $env:PDC_ONLINE_FRIENDS = "ok"     # fake friends enumerator handle (else X_E_FAIL)
-$env:PDC_ONLINE_SEARCH = "fake"    # return one synthetic session from XSessionSearchEx
-$env:PDC_ONLINE_TRACE = "1"        # per-frame dump + state-machine / dialog-method detour logs
-$env:PDC_ONLINE_FORCE_CONNECT = "1" # experimental: force the "connected" gate ([uobj+48]=4, uflag=1)
-.\out\build\win-amd64\Debug\pdc_protour.exe --title.game_root=assets --hid.mnk_mode=true --log.level=debug
+$env:PDC_ONLINE_SEARCH = "fake"    # fallback synthetic session when no local host is announced
+$env:PDC_ONLINE_TRACE = "1"        # per-frame dump + state-machine / dialog-method logs
+$env:PDC_ONLINE_DIR = "C:\temp\pdc_live"   # where the host advertises its session (two-window tests)
+$env:PDC_ONLINE_XUID = "B13EBABEBABEBABF"  # per-instance identity (hex, default B13EBABEBABEBABE)
+$env:PDC_ONLINE_NAME = "Guest"             # per-instance gamertag (default Player)
+$env:PDC_ONLINE_ADVERTISE_IP = "127.0.0.1" # XNADDR IP put into the host session info
+# .\.tools\two_instances.ps1 -Name two          # builds & runs Host + Guest windows, saves logs/screens
+# .\.tools\online_run.ps1 -Name host -Mode host # single-window run (host or quick)
+# .\out\build\win-amd64\Debug\pdc_protour.exe --title.game_root=assets --hid.mnk_mode=true --log.level=debug
 ```
 
 Then open **Xbox LIVE** in the main menu → the Connecting dialog completes → Online Menu →
