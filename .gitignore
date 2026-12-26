@@ -12,6 +12,15 @@
 # Per-machine CMake presets / IDE files
 /CMakeUserPresets.json
 
+# Launcher build output
+launcher/**/bin/
+launcher/**/obj/
+
+# Online server local data
+server/*.db
+server/*.db-*
+server/__pycache__/
+
 # OS/editor noise
 Thumbs.db
 .DS_Store

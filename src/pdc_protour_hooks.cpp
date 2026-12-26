@@ -181,6 +181,11 @@ OnlineProfile& MutableProfile() {
 
 void SaveProfile() { SaveProfile(MutableProfile()); }
 
+// Defined later in the server-mode section.
+bool ServerMode();
+bool ServerRequest(const char* cmd, const std::string& extra_json, std::string& out,
+                   int timeout_ms = 2500);
+
 void RecordMatchResult(bool local_won) {
   OnlineProfile& p = MutableProfile();
   if (local_won) {
@@ -191,6 +196,12 @@ void RecordMatchResult(bool local_won) {
   SaveProfile(p);
   REXLOG_INFO("ONLINE RESULT: {} — local record {}W-{}L (profile {})", local_won ? "WIN" : "LOSS",
               p.wins, p.losses, p.path);
+  if (ServerMode()) {
+    std::string resp;
+    const bool ok = ServerRequest("submit_result", local_won ? "\"won\":true" : "\"won\":false", resp);
+    REXLOG_INFO("ONLINE SRV: submit_result {} -> {}", local_won ? "win" : "loss",
+                ok ? resp : std::string("request failed"));
+  }
 }
 
 // Per-instance identity (defaults: the profile; test driver overrides via env).
@@ -464,6 +475,259 @@ bool LanLookupHost(DiscoveryPacket& out, u64 fresh_ms, int wait_ms) {
 // Host/guest role of this process's online session (set by XSessionCreate): player index 0 is
 // the host, index 1 the guest.
 bool g_local_is_host = false;
+
+// ---------------------------------------------------------------------------
+// Online server mode (PDC_ONLINE_SERVER=host:port + PDC_ONLINE_TOKEN=<token>): account lobby
+// directory, TCP relay tunnel and match-result reporting. Without these env vars the
+// LAN/local-directory discovery above is used instead.
+// ---------------------------------------------------------------------------
+struct ServerEndpoint {
+  bool enabled = false;
+  std::string host;
+  u16 port = 27020;
+  u32 ip = 0;  // host-order IPv4
+};
+
+const ServerEndpoint& ServerInfo() {
+  static const ServerEndpoint info = [] {
+    ServerEndpoint e;
+    const char* s = std::getenv("PDC_ONLINE_SERVER");
+    const char* tok = std::getenv("PDC_ONLINE_TOKEN");
+    if (!s || !*s || !tok || !*tok) {
+      return e;
+    }
+    std::string str(s);
+    std::string host = str;
+    u16 port = 27020;
+    const size_t colon = str.rfind(':');
+    if (colon != std::string::npos) {
+      host = str.substr(0, colon);
+      const int p = std::atoi(str.c_str() + colon + 1);
+      if (p > 0 && p < 65536) {
+        port = static_cast<u16>(p);
+      }
+    }
+    u32 ip = 0;
+    if (!ParseIpv4(host.c_str(), ip)) {
+      WSADATA wsa{};
+      WSAStartup(MAKEWORD(2, 2), &wsa);
+      addrinfo hints{};
+      hints.ai_family = AF_INET;
+      hints.ai_socktype = SOCK_STREAM;
+      addrinfo* res = nullptr;
+      if (getaddrinfo(host.c_str(), nullptr, &hints, &res) == 0 && res) {
+        ip = ntohl(reinterpret_cast<const sockaddr_in*>(res->ai_addr)->sin_addr.s_addr);
+        freeaddrinfo(res);
+      }
+    }
+    if (ip != 0) {
+      e.enabled = true;
+      e.host = host;
+      e.port = port;
+      e.ip = ip;
+    }
+    return e;
+  }();
+  return info;
+}
+
+const char* ServerToken() {
+  const char* t = std::getenv("PDC_ONLINE_TOKEN");
+  return (t && *t) ? t : nullptr;
+}
+
+bool ServerMode() { return ServerInfo().enabled && ServerToken() != nullptr; }
+
+bool JsonFindKey(const std::string& s, const char* key, size_t& valpos) {
+  const std::string pat = std::string("\"") + key + "\":";
+  const size_t p = s.find(pat);
+  if (p == std::string::npos) {
+    return false;
+  }
+  valpos = p + pat.size();
+  return true;
+}
+
+std::string JsonGetString(const std::string& s, const char* key) {
+  size_t p = 0;
+  if (!JsonFindKey(s, key, p) || p >= s.size() || s[p] != '"') {
+    return {};
+  }
+  std::string out;
+  for (size_t i = p + 1; i < s.size(); ++i) {
+    if (s[i] == '"' || s[i] == '\\') {
+      break;
+    }
+    out.push_back(s[i]);
+  }
+  return out;
+}
+
+long JsonGetInt(const std::string& s, const char* key, long def = 0) {
+  size_t p = 0;
+  if (!JsonFindKey(s, key, p)) {
+    return def;
+  }
+  return std::strtol(s.c_str() + p, nullptr, 10);
+}
+
+bool JsonGetBool(const std::string& s, const char* key, bool def = false) {
+  size_t p = 0;
+  if (!JsonFindKey(s, key, p)) {
+    return def;
+  }
+  return s.compare(p, 4, "true") == 0;
+}
+
+// One-line JSON request to the server control port (opens a short-lived TCP connection).
+bool ServerRequest(const char* cmd, const std::string& extra_json, std::string& out, int timeout_ms) {
+  const ServerEndpoint& ep = ServerInfo();
+  if (!ep.enabled) {
+    return false;
+  }
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == INVALID_SOCKET) {
+    return false;
+  }
+  DWORD tv = static_cast<DWORD>(timeout_ms);
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(ep.ip);
+  addr.sin_port = htons(ep.port);
+  if (connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
+    closesocket(s);
+    return false;
+  }
+  std::string req = std::string("{\"cmd\":\"") + cmd + "\"";
+  const char* tok = ServerToken();
+  const bool auth_cmd = std::strcmp(cmd, "register") == 0 || std::strcmp(cmd, "auth_salt") == 0 ||
+                        std::strcmp(cmd, "login") == 0 || std::strcmp(cmd, "token_login") == 0 ||
+                        std::strcmp(cmd, "leaderboard") == 0 || std::strcmp(cmd, "ping") == 0;
+  if (tok && !auth_cmd) {
+    req += ",\"token\":\"" + std::string(tok) + "\"";
+  }
+  if (!extra_json.empty()) {
+    req += "," + extra_json;
+  }
+  req += "}\n";
+  if (send(s, req.c_str(), static_cast<int>(req.size()), 0) <= 0) {
+    closesocket(s);
+    return false;
+  }
+  std::string resp;
+  char buf[512];
+  while (resp.find('\n') == std::string::npos) {
+    const int n = recv(s, buf, sizeof(buf), 0);
+    if (n <= 0) {
+      break;
+    }
+    resp.append(buf, n);
+  }
+  closesocket(s);
+  const size_t nl = resp.find('\n');
+  if (nl != std::string::npos) {
+    resp.resize(nl);
+  }
+  out = resp;
+  return !out.empty();
+}
+
+SOCKET TcpConnectIpv4(u32 ip, u16 port, int timeout_ms) {
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == INVALID_SOCKET) {
+    return s;
+  }
+  DWORD tv = static_cast<DWORD>(timeout_ms);
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(ip);
+  addr.sin_port = htons(port);
+  if (connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
+    closesocket(s);
+    return INVALID_SOCKET;
+  }
+  DWORD zero = 0;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&zero), sizeof(zero));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&zero), sizeof(zero));
+  return s;
+}
+
+std::atomic<bool> g_host_tunnel_stop{false};
+std::atomic<u32> g_server_lobby_port{0};
+std::atomic<u32> g_server_join_port{0};
+
+// Host side: bridge the relay's lobby port to the title's local listener (127.0.0.1:27010)
+// so the title sees the relayed guest as just another TCP client.
+void HostTunnelThread(u32 relay_port) {
+  const ServerEndpoint& ep = ServerInfo();
+  const SOCKET relay = TcpConnectIpv4(ep.ip, static_cast<u16>(relay_port), 3000);
+  if (relay == INVALID_SOCKET) {
+    REXLOG_INFO("ONLINE SRV: host tunnel could not connect to relay {}:{}", ep.host, relay_port);
+    return;
+  }
+  Sleep(150);  // let the title's own loopback self-connect happen first
+  SOCKET local = INVALID_SOCKET;
+  for (int i = 0; i < 40 && local == INVALID_SOCKET; ++i) {
+    local = TcpConnectIpv4(0x7F000001u, kTitlePort, 300);
+    if (local == INVALID_SOCKET) {
+      Sleep(50);
+    }
+  }
+  if (local == INVALID_SOCKET) {
+    closesocket(relay);
+    REXLOG_INFO("ONLINE SRV: host tunnel could not reach local title listener");
+    return;
+  }
+  REXLOG_INFO("ONLINE SRV: host tunnel up (relay port {} <-> 127.0.0.1:{})", relay_port, kTitlePort);
+  u64 last_heartbeat = 0;
+  bool ok = true;
+  while (ok && !g_host_tunnel_stop.load() && g_server_lobby_port.load() == relay_port) {
+    const u64 now = GetTickCount64();
+    if (now - last_heartbeat >= 2000) {
+      last_heartbeat = now;
+      std::string resp;
+      ServerRequest("heartbeat", "", resp, 1500);
+    }
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(relay, &rfds);
+    FD_SET(local, &rfds);
+    timeval tv{0, 150000};
+    const int n = select(0, &rfds, nullptr, nullptr, &tv);
+    if (n <= 0) {
+      continue;
+    }
+    auto pump = [](SOCKET from, SOCKET to) -> bool {
+      char buf[4096];
+      const int r = recv(from, buf, sizeof(buf), 0);
+      if (r <= 0) {
+        return false;
+      }
+      int sent = 0;
+      while (sent < r) {
+        const int w = send(to, buf + sent, r - sent, 0);
+        if (w <= 0) {
+          return false;
+        }
+        sent += w;
+      }
+      return true;
+    };
+    if (FD_ISSET(relay, &rfds)) {
+      ok = ok && pump(relay, local);
+    }
+    if (ok && FD_ISSET(local, &rfds)) {
+      ok = ok && pump(local, relay);
+    }
+  }
+  closesocket(local);
+  closesocket(relay);
+  REXLOG_INFO("ONLINE SRV: host tunnel closed (relay port {})", relay_port);
+}
 
 // X_STORAGE_BUILD_SERVER_PATH (XLiveBase 0x58035), 0x28 bytes.
 struct XStorageBuildServerPath {
@@ -1332,6 +1596,22 @@ void HandleXgiSessionCreate(u8* base, u32 buffer_ptr) {
   }
   REXLOG_INFO("ONLINE LAN: announcing session at {}.{}.{}.{}:{} as '{}'", (ip >> 24) & 0xFF,
               (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, kTitlePort, PlayerName());
+  if (ServerMode()) {
+    std::string resp;
+    if (ServerRequest("open_lobby", "", resp)) {
+      const long relay_port = JsonGetInt(resp, "relay_port", 0);
+      if (JsonGetBool(resp, "ok", false) && relay_port > 0) {
+        g_server_lobby_port.store(static_cast<u32>(relay_port));
+        g_host_tunnel_stop.store(false);
+        REXLOG_INFO("ONLINE SRV: lobby opened on server (relay port {})", relay_port);
+        std::thread(HostTunnelThread, static_cast<u32>(relay_port)).detach();
+      } else {
+        REXLOG_INFO("ONLINE SRV: open_lobby failed: {}", resp);
+      }
+    } else {
+      REXLOG_INFO("ONLINE SRV: server unreachable (open_lobby)");
+    }
+  }
 }
 
 void HandleXgiSessionDelete(u8* base, u32 buffer_ptr) {
@@ -1341,6 +1621,13 @@ void HandleXgiSessionDelete(u8* base, u32 buffer_ptr) {
   {
     std::lock_guard<std::mutex> lk(g_disc_mutex);
     g_host_announce = false;
+  }
+  if (ServerMode() && g_server_lobby_port.load() != 0) {
+    g_host_tunnel_stop.store(true);
+    g_server_lobby_port.store(0);
+    std::string resp;
+    ServerRequest("close_lobby", "", resp);
+    REXLOG_INFO("ONLINE SRV: lobby closed");
   }
   const std::string path = SessionDirectoryFile();
   std::remove(path.c_str());
@@ -1441,10 +1728,39 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   u64 host_xuid = 0;
   std::string host_name;
   const char* source = nullptr;
-  if (ReadLiveHostSession(host_info, host_xuid, host_name)) {
+  if (ServerMode()) {
+    std::string resp;
+    bool found = false;
+    if (ServerRequest("find_lobby", "", resp)) {
+      const long relay_port = JsonGetInt(resp, "relay_port", 0);
+      found = JsonGetBool(resp, "ok", false) && JsonGetBool(resp, "found", false) && relay_port > 0;
+      if (found) {
+        const std::string hname = JsonGetString(resp, "host_name");
+        const std::string hxuid = JsonGetString(resp, "host_xuid");
+        const u64 pxuid = hxuid.empty() ? 0 : std::strtoull(hxuid.c_str(), nullptr, 16);
+        const ServerEndpoint& ep = ServerInfo();
+        BuildSessionInfo(host_info, ep.ip, pxuid,
+                         static_cast<u64>(std::time(nullptr)) ^
+                             (static_cast<u64>(relay_port) * 0x9E3779B97F4A7C15ull));
+        host_xuid = pxuid;
+        host_name = hname.empty() ? "Host" : hname;
+        g_server_join_port.store(static_cast<u32>(relay_port));
+        source = "server";
+        REXLOG_INFO("ONLINE SRV: matched lobby {} host='{}' relay_port={}", JsonGetInt(resp, "lobby_id", 0),
+                    host_name, relay_port);
+      }
+    } else {
+      REXLOG_INFO("ONLINE SRV: server unreachable (find_lobby)");
+    }
+    if (!found) {
+      g_server_join_port.store(0);
+      REXLOG_INFO("ONLINE SRV: no open lobby — 0 results");
+      return;
+    }
+  } else if (ReadLiveHostSession(host_info, host_xuid, host_name)) {
     source = "local-dir";
   }
-  if (!source) {
+  if (!source && !ServerMode()) {
     const char* join = std::getenv("PDC_ONLINE_HOST");
     if (join && *join) {
       char ipstr[64] = {};
@@ -1465,7 +1781,7 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
       }
     }
   }
-  if (!source) {
+  if (!source && !ServerMode()) {
     DiscoveryPacket dp{};
     if (LanLookupHost(dp, 4000, 900)) {
       std::memcpy(host_info, dp.info, 60);
@@ -1475,7 +1791,7 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
     }
   }
   const char* mode = std::getenv("PDC_ONLINE_SEARCH");
-  const bool fake = mode && std::strcmp(mode, "fake") == 0;
+  const bool fake = !ServerMode() && mode && std::strcmp(mode, "fake") == 0;
   if (!source && !fake) {
     REXLOG_INFO("ONLINE: XSessionSearchEx: no host found (local dir / join-by-ip / LAN) — 0 results");
     return;
@@ -2258,8 +2574,29 @@ REX_HOOK_RAW(__imp__NetDll_bind) {
 }
 
 REX_HOOK_RAW(__imp__NetDll_connect) {
+  const u32 sock = ctx.r4.u32;
+  const u32 sa_ptr = ctx.r5.u32;
+  if (ExperimentEnabled() && sa_ptr >= 0x10000 && !g_local_is_host) {
+    const u32 relay_port = g_server_join_port.load();
+    if (relay_port != 0) {
+      const u32 family = (static_cast<u32>(base[sa_ptr]) << 8) | base[sa_ptr + 1];
+      const u32 dport = (static_cast<u32>(base[sa_ptr + 2]) << 8) | base[sa_ptr + 3];
+      if (family == 2 && dport == kTitlePort) {
+        const ServerEndpoint& ep = ServerInfo();
+        base[sa_ptr + 2] = static_cast<u8>(relay_port >> 8);
+        base[sa_ptr + 3] = static_cast<u8>(relay_port & 0xFF);
+        base[sa_ptr + 4] = static_cast<u8>(ep.ip >> 24);
+        base[sa_ptr + 5] = static_cast<u8>(ep.ip >> 16);
+        base[sa_ptr + 6] = static_cast<u8>(ep.ip >> 8);
+        base[sa_ptr + 7] = static_cast<u8>(ep.ip & 0xFF);
+        g_server_join_port.store(0);
+        REXLOG_INFO("ONLINE SRV: redirecting title peer connect to relay {}:{} (was port {})", ep.host,
+                    relay_port, dport);
+      }
+    }
+  }
   if (NetTraceEnabled()) {
-    REXLOG_INFO("ONLINE NET: connect(sock={:#x}, {})", ctx.r4.u32, FormatXsockaddr(base, ctx.r5.u32));
+    REXLOG_INFO("ONLINE NET: connect(sock={:#x}, {})", sock, FormatXsockaddr(base, sa_ptr));
   }
   ForwardToSdk(kOrdNetDllConnect, ctx, base);
   if (NetTraceEnabled()) {

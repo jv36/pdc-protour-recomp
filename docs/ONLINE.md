@@ -222,6 +222,65 @@ Running `.tools/two_instances.ps1` longer shows the full online match boot:
 - **Still to do**: rendezvous/relay server (NAT transversal + unique name registry + global
   leaderboards), launcher/name-picker UI.
 
+## Online server (VPS) + relay + launcher
+
+Components added:
+- **`server/pdc_server.py`** — single-process Python 3 (stdlib `asyncio` + `sqlite3`) server.
+  - **Control port** (default `27020`): one-line JSON requests.
+    `register`, `auth_salt`, `login`, `token_login`, `open_lobby`, `find_lobby`,
+    `heartbeat`, `close_lobby`, `submit_result`, `leaderboard`, `ping`. Passwords are
+    PBKDF2-HMAC-SHA256 (120k iterations, 16-byte salt) computed by the client; the server stores
+    salt+proof. Accounts have a unique username (3–15 chars `[A-Za-z0-9_]`), a persistent XUID,
+    and `wins`/`losses`. Sessions are random tokens (persisted in SQLite).
+  - **Relay ports** (`--relay-base 27100 --relay-max 27200` by default): each open lobby gets
+    one free port with its own TCP listener. The host tunnel connects first (state
+    `waiting_host→open`), then the joiner's redirected title connection (`joining→paired`);
+    bytes are piped transparently both ways. If the guest disconnects the lobby reopens for
+    another guest; host heartbeat (2 s from the hook tunnel thread) expires a lobby after 6 s;
+    `close_lobby` / guest-target failures tear it down.
+  - `server/pdc_cli.py` — tiny CLI client (ping/register/login/leaderboard);
+    `server/selftest.py` — protocol+relay self test (`PASS`).
+  - Run: `python pdc_server.py --host 0.0.0.0 --port 27020 --relay-base 27100 --relay-max 27200 --db pdc_server.db`
+    (VPS firewall: allow TCP 27020 and the relay range 27100–27199; a 100-lobby range ≈ the
+    default; CPU/bandwidth negligible — see the traffic math above).
+- **Game hooks in server mode** (`PDC_ONLINE_SERVER=host:port` + `PDC_ONLINE_TOKEN=<token>`,
+  plus `PDC_ONLINE_NAME`/`PDC_ONLINE_XUID` passed by the launcher):
+  - server mode takes priority over local-directory / join-by-IP / LAN discovery; without
+    those env vars the earlier LAN/direct code is unchanged.
+  - `XSessionCreate` (host) → `open_lobby` → relay port; a tunnel thread connects the relay
+    port and bridges it to the title's own local listener (`127.0.0.1:27010`), sending
+    `heartbeat` every 2 s. `XSessionDelete` → `close_lobby`.
+  - `XSessionSearchEx` (joiner) → `find_lobby`; on a match it builds a synthetic session info
+    pointing at the server IP and stores `g_server_join_port`. The `NetDll_connect` hook sees
+    the title connecting to `:27010` and rewrites the `sockaddr` to `server_ip:relay_port`
+    (host's own loopback self-connect is untouched).
+  - `RecordMatchResult` (match-over in `sub_8237A100`) now also calls `submit_result`, so the
+    account's server-side W/L record is updated.
+- **Launcher** (`launcher/`, C# / .NET 9 WPF, thin UI + `PDCLauncher.Core` library):
+  - Core: `ServerClient` (login/register/token login/refresh, PBKDF2, friendly error text),
+    `LauncherSettings` (`%APPDATA%\PDCProTour\launcher.json`: server, saved token, last user,
+    optional `game_exe`), `GameLauncher` (finds `pdc_protour.exe` by walking up to the repo
+    root or `PDC_GAME_DIR`/`game_exe`, starts it with `PDC_ONLINE_EXPERIMENT=1`,
+    `PDC_ONLINE_SERVER`, `PDC_ONLINE_TOKEN`, `PDC_ONLINE_NAME`, `PDC_ONLINE_XUID`,
+    `PDC_ONLINE_DL=zeros`, `PDC_ONLINE_FRIENDS=ok`, working dir = game root, args
+    `--title.game_root=assets --hid.mnk_mode=true`).
+  - UI: single small dark window — server field, Sign in / Create account, then account name,
+    W/L record, **Play PDC Pro Tour**, Refresh, Sign out. No other features yet (extensible
+    Core + thin window for the future mod manager / settings / friends).
+  - Build: `dotnet build launcher\PDCLauncher\PDCLauncher.csproj -c Release`
+    (or Debug) → `launcher\PDCLauncher\bin\...\PDCLauncher.exe`.
+- **Verified end-to-end on one PC (`two34`)**: server on `127.0.0.1:27020`; Alex hosted
+  (lobby opened, relay port 27100, host tunnel up), Sam searched and matched (relay redirect),
+  the entire title protocol (F000/T0/T1/T2/T3/T8/T9/TA) flowed through the relay tunnel, both
+  windows reached the lobby, played the full match (leg 1 synced, final checkout → match end),
+  both clients logged `submit_result` (`{"ok":true,...}`) and the server stored
+  `Alex 1W-0L`, `Sam 0W-1L` (leaderboard query confirmed). `PDC_ONLINE_TEST_PLAY=host0fast`
+  was used to shorten the match; real play uses no such override.
+- **Launcher verification**: `dotnet build` clean (0 warnings); `PDCLauncher.Core` tested
+  against the server (login OK, token login OK, wrong password / duplicate name errors) and
+  the WPF window renders (screenshot checked). Announce/join UI clicking was not automated;
+  the Play path is the same env setup verified in `two34`.
+
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 
 The gated hooks now take the title through its whole LIVE connection sequence and into the
