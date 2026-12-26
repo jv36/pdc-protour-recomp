@@ -1,0 +1,22 @@
+[Unit]
+Description=PDC Pro Tour online server (accounts, lobbies, relay, stats)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pdc
+Group=pdc
+WorkingDirectory=/opt/pdc-server
+ExecStart=/usr/bin/python3 /opt/pdc-server/pdc_server.py --host 0.0.0.0 --port 27020 --relay-base 27100 --relay-max 27200 --db /var/lib/pdc-server/pdc.db
+Restart=always
+RestartSec=2
+StateDirectory=pdc-server
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pdc-server
+
+[Install]
+WantedBy=multi-user.target
