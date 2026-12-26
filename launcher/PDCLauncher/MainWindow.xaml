@@ -46,6 +46,8 @@
                          GroupName="MainTabs" IsChecked="True" Checked="PlayTab_Checked"/>
             <RadioButton x:Name="SettingsTab" Content="Settings" Style="{StaticResource TabRadio}"
                          GroupName="MainTabs" Checked="SettingsTab_Checked"/>
+            <RadioButton x:Name="ModsTab" Content="Mods" Style="{StaticResource TabRadio}"
+                         GroupName="MainTabs" Checked="ModsTab_Checked"/>
         </StackPanel>
 
         <!-- server row -->
@@ -187,6 +189,99 @@
                                    VerticalAlignment="Center"/>
                         <CheckBox Grid.Column="1" x:Name="SkipIntroCheck" Style="{StaticResource SettingCheck}"
                                   HorizontalAlignment="Right" Click="SettingCheck_Click"/>
+                    </Grid>
+                </StackPanel>
+
+                <!-- mods panel -->
+                <StackPanel x:Name="ModsPanel" Visibility="Collapsed">
+                    <TextBlock Text="Mods" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,3"/>
+                    <TextBlock x:Name="ModsPathText" FontSize="11" Foreground="#5A5A5A" TextTrimming="CharacterEllipsis"
+                               Margin="0,0,0,8"/>
+                    <Border Background="#EDEDED" CornerRadius="12" Padding="8" Margin="0,0,0,10">
+                        <Grid>
+                            <ListBox x:Name="ModsList" Height="170" Background="Transparent" BorderThickness="0"
+                                     Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                     SelectionChanged="ModsList_SelectionChanged">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Margin" Value="0,0,0,4"/>
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="Row" CornerRadius="8" Background="Transparent" Padding="1">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="#E1E1E1"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="#D4D4D4"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#F8F8F8" CornerRadius="7" Padding="7,5">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox Grid.Column="0" IsChecked="{Binding Enabled, Mode=OneWay}"
+                                                          Style="{StaticResource SettingCheck}" VerticalAlignment="Top"
+                                                          Click="ModEnabled_Click"/>
+                                                <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource Ink}"
+                                                               FontWeight="SemiBold" FontSize="13"/>
+                                                    <TextBlock Text="{Binding Details}" Foreground="#666666" FontSize="10.5"
+                                                               TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <TextBlock x:Name="ModsEmptyText" Text="No mods installed yet. Use Install mod (.zip) or copy a mod folder here."
+                                       Foreground="#666666" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"
+                                       VerticalAlignment="Center" Margin="18" Visibility="Collapsed"/>
+                        </Grid>
+                    </Border>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="112"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" x:Name="InstallModButton" Content="Install mod (.zip)&#x2026;"
+                                Style="{StaticResource BaseButton}" Height="36" FontSize="13"
+                                Click="InstallModButton_Click"/>
+                        <Button Grid.Column="2" x:Name="OpenModsFolderButton" Content="Open folder"
+                                Style="{StaticResource BaseButton}" Height="36" FontSize="13"
+                                Click="OpenModsFolderButton_Click"/>
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" x:Name="ModUpButton" Content="Move up" Style="{StaticResource BaseButton}"
+                                Height="30" FontSize="12" Padding="10,0" Click="ModUpButton_Click"/>
+                        <Button Grid.Column="2" x:Name="ModDownButton" Content="Move down" Style="{StaticResource BaseButton}"
+                                Height="30" FontSize="12" Padding="10,0" Click="ModDownButton_Click"/>
+                        <Button Grid.Column="4" x:Name="RemoveModButton" Content="Remove" Style="{StaticResource BaseButton}"
+                                Height="30" FontSize="12" Padding="10,0" Click="RemoveModButton_Click"/>
                     </Grid>
                 </StackPanel>
             </Grid>

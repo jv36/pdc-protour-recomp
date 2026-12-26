@@ -27,7 +27,8 @@ For now, fully working:
 - online play: account sign-in, matchmaking/lobbies, full 1v1 matches (legs/sets/rematch) and
   server-side W/L stats, via a self-hosted relay server (`server/`) and the launcher
 - launcher: account sign-in, install/update flow, display/resolution/quality/V-Sync settings,
-  and **Skip intro to main menu**
+  **Skip intro to main menu**, and a **Mods** tab (enable/disable/reorder/install/remove mods;
+  see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`)
 
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.

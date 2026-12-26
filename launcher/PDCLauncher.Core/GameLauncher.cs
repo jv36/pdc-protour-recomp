@@ -129,10 +129,15 @@ public static class GameLauncher
         psi.ArgumentList.Add("--hid.mnk_mode=true");
         AddSettingFlags(psi, settings);
 
-        // Never inherit stale online/intro switches from the calling shell.
+        // Never inherit stale online/intro/mod switches from the calling shell; the launcher
+        // owns these (mods are selected through the mods/ folder + active.txt).
         foreach (var key in psi.Environment.Keys.Where(k =>
                      k.StartsWith("PDC_ONLINE_", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(k, "PDC_SKIP_INTRO", StringComparison.OrdinalIgnoreCase)).ToList())
+                     string.Equals(k, "PDC_SKIP_INTRO", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(k, "PDC_MODS_DIR", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(k, "PDC_180_SONG", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(k, "PDC_180_TEST", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(k, "PDC_DUMP_IMAGE", StringComparison.OrdinalIgnoreCase)).ToList())
             psi.Environment.Remove(key);
         if (settings.SkipIntro)
         {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -17,7 +18,9 @@ public partial class MainWindow : Window
     private string? _gameDataPath;
     private bool _editingGameFiles;
     private bool _settingsTab;
+    private bool _modsTab;
     private bool _loadingSettings;
+    private string? _modsRoot;
 
     private sealed record ComboOption(string Label, string Value)
     {
@@ -56,8 +59,8 @@ public partial class MainWindow : Window
         PlayButton.IsEnabled = PlayOfflineButton.IsEnabled = RefreshButton.IsEnabled = LogoutButton.IsEnabled = !busy;
         ServerBox.IsEnabled = UserBox.IsEnabled = PassBox.IsEnabled = !busy;
         ChooseIsoButton.IsEnabled = ChooseFolderButton.IsEnabled = SetupBackButton.IsEnabled = !busy;
-        PlayTab.IsEnabled = SettingsTab.IsEnabled = !busy;
-        SettingsPanel.IsEnabled = !busy;
+        PlayTab.IsEnabled = SettingsTab.IsEnabled = ModsTab.IsEnabled = !busy;
+        SettingsPanel.IsEnabled = ModsPanel.IsEnabled = !busy;
     }
 
     private void SetStatus(string text)
@@ -108,7 +111,16 @@ public partial class MainWindow : Window
 
     private void ApplyView(string status = "")
     {
-        SetupPanel.Visibility = LoginPanel.Visibility = AccountPanel.Visibility = SettingsPanel.Visibility = Visibility.Collapsed;
+        SetupPanel.Visibility = LoginPanel.Visibility = AccountPanel.Visibility = SettingsPanel.Visibility = ModsPanel.Visibility = Visibility.Collapsed;
+        if (_modsTab)
+        {
+            ModsPanel.Visibility = Visibility.Visible;
+            ServerRow.Visibility = Visibility.Collapsed;
+            GameFilesButton.Visibility = Visibility.Collapsed;
+            RefreshMods();
+            SetStatus(status);
+            return;
+        }
         if (_settingsTab)
         {
             SettingsPanel.Visibility = Visibility.Visible;
@@ -210,6 +222,7 @@ public partial class MainWindow : Window
     {
         if (!IsLoaded) return;
         _settingsTab = false;
+        _modsTab = false;
         Height = 525;
         ApplyView();
     }
@@ -218,8 +231,149 @@ public partial class MainWindow : Window
     {
         if (!IsLoaded) return;
         _settingsTab = true;
+        _modsTab = false;
         Height = 485;
         ApplyView();
+    }
+
+    private void ModsTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _settingsTab = false;
+        _modsTab = true;
+        Height = 540;
+        ApplyView();
+    }
+
+    private void RefreshMods(string? selectName = null)
+    {
+        if (ModsList == null) return;
+        _modsRoot = ModManager.ResolveModsRoot(_settings, _gameDataPath);
+        ModsPathText.Text = string.IsNullOrWhiteSpace(_modsRoot) ? "Game files are not configured yet." : _modsRoot;
+        if (string.IsNullOrWhiteSpace(_modsRoot))
+        {
+            ModsList.ItemsSource = null;
+            ModsEmptyText.Visibility = Visibility.Visible;
+            ModsEmptyText.Text = "Install or select the game files first, then come back to manage mods.";
+            UpdateModButtons();
+            return;
+        }
+        var mods = ModManager.List(_modsRoot);
+        var selected = selectName ?? (ModsList.SelectedItem as ModEntry)?.Name;
+        ModsList.ItemsSource = mods;
+        ModsEmptyText.Text = "No mods installed yet. Use Install mod (.zip) or copy a mod folder here.";
+        ModsEmptyText.Visibility = mods.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (!string.IsNullOrWhiteSpace(selected))
+            ModsList.SelectedItem = mods.FirstOrDefault(m =>
+                string.Equals(m.Name, selected, StringComparison.OrdinalIgnoreCase));
+        UpdateModButtons();
+    }
+
+    private void UpdateModButtons()
+    {
+        var selected = ModsList.SelectedItem as ModEntry;
+        ModUpButton.IsEnabled = selected != null && selected.Enabled;
+        ModDownButton.IsEnabled = selected != null && selected.Enabled;
+        RemoveModButton.IsEnabled = selected != null;
+    }
+
+    private void ModsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateModButtons();
+
+    private void ModEnabled_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { DataContext: ModEntry mod } check) return;
+        if (string.IsNullOrWhiteSpace(_modsRoot)) return;
+        var enable = check.IsChecked == true;
+        try
+        {
+            ModManager.SetEnabled(_modsRoot, mod.Name, enable);
+            RefreshMods(mod.Name);
+            SetStatus($"{(enable ? "Enabled" : "Disabled")} mod '{mod.Name}'.");
+        }
+        catch (Exception ex)
+        {
+            RefreshMods(mod.Name);
+            SetStatus("Mod update failed: " + ex.Message);
+        }
+    }
+
+    private void InstallModButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_modsRoot)) RefreshMods();
+        if (string.IsNullOrWhiteSpace(_modsRoot)) return;
+        var dlg = new OpenFileDialog
+        {
+            Title = "Install mod archive",
+            Filter = "Mod archives (*.zip)|*.zip|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            var name = ModManager.InstallZip(_modsRoot, dlg.FileName);
+            RefreshMods(name);
+            SetStatus($"Installed mod '{name}'.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Install failed: " + ex.Message);
+        }
+    }
+
+    private void OpenModsFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_modsRoot)) RefreshMods();
+        if (string.IsNullOrWhiteSpace(_modsRoot)) return;
+        try
+        {
+            Directory.CreateDirectory(_modsRoot);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_modsRoot}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Could not open mods folder: " + ex.Message);
+        }
+    }
+
+    private void ModUpButton_Click(object sender, RoutedEventArgs e) => MoveSelectedMod(-1);
+
+    private void ModDownButton_Click(object sender, RoutedEventArgs e) => MoveSelectedMod(1);
+
+    private void MoveSelectedMod(int delta)
+    {
+        if (ModsList.SelectedItem is not ModEntry selected || string.IsNullOrWhiteSpace(_modsRoot)) return;
+        if (!selected.Enabled)
+        {
+            SetStatus("Enable the mod before changing its priority.");
+            return;
+        }
+        if (ModManager.Move(_modsRoot, selected.Name, delta))
+        {
+            RefreshMods(selected.Name);
+            SetStatus($"Moved mod '{selected.Name}' {(delta < 0 ? "up" : "down")}.");
+        }
+        else
+        {
+            SetStatus(delta < 0 ? "Already at highest priority." : "Already at lowest active priority.");
+        }
+    }
+
+    private void RemoveModButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (ModsList.SelectedItem is not ModEntry selected || string.IsNullOrWhiteSpace(_modsRoot)) return;
+        var confirm = MessageBox.Show(this,
+            $"Remove mod '{selected.Name}' and delete its folder from the mods directory?",
+            "Remove mod", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+        try
+        {
+            ModManager.Remove(_modsRoot, selected.Name);
+            RefreshMods();
+            SetStatus($"Removed mod '{selected.Name}'.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Remove failed: " + ex.Message);
+        }
     }
 
     private ServerClient CurrentClient() => new(ServerBox.Text.Trim());

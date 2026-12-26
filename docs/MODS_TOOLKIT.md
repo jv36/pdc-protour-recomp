@@ -99,6 +99,23 @@ Global options: `--game DIR`, `--mods-dir DIR`, `--no-cache`.
   `mod.json` only carries metadata (and `180_song` for the game loader); the VFS overlay
   serves every other file by path.
 
+## Launcher Mods tab
+
+The launcher's **Mods** tab manages the same `<game folder>/mods/` directory and `active.txt`
+format as this toolkit and the game loader:
+
+- Lists installed mods with checkboxes (checked = enabled in `active.txt`) and `mod.json`
+  metadata (version/author/description, `180 song` marker).
+- **Move up / Move down** changes priority among enabled mods (first line wins, matching the
+  overlay order).
+- **Install mod (.zip)…** extracts a `pdcmod pack` archive (or a normal zip with a single
+  top-level mod folder) into `mods/<zip name>/`, creates a minimal `mod.json` if missing, and
+  enables it at highest priority. Unsafe archive paths and name clashes are rejected.
+- **Open folder** opens the mods directory; **Remove** deletes the selected mod folder after
+  confirmation and updates `active.txt`.
+- When a game folder isn't configured yet, the tab explains that game files must be set up
+  first; once installed, `C:\PDC TEST\mods` is used for the usual install layout.
+
 ## Verified end to end
 
 - `new` + `text-set ... S_EXHIBITION "Tournament Mode"` (longer than the original)
