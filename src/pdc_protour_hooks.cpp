@@ -5,14 +5,20 @@
 //
 // See docs/ONLINE.md for the findings and the plan.
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rex/kernel/export.h>
@@ -44,14 +50,157 @@ constexpr u32 kXErrorNoSuchUser = 0x80070490;
 constexpr u32 kXErrorIoPending = 0x800703E5u;
 constexpr u64 kPlayerXuid = 0xB13EBABEBABEBABEull;
 
-// Per-instance identity for two-window tests (defaults keep the single-instance behaviour).
+// ---------------------------------------------------------------------------
+// Local player profile: player-chosen display name + persistent online id + W/L record.
+// Stored as a tiny INI-style file (default: online_profile.ini next to the exe, override with
+// PDC_ONLINE_PROFILE). Environment variables PDC_ONLINE_NAME / PDC_ONLINE_XUID still win over
+// the file (the two-window test driver uses them per instance).
+// ---------------------------------------------------------------------------
+struct OnlineProfile {
+  std::string name = "Player";
+  u64 xuid = 0;
+  u32 wins = 0;
+  u32 losses = 0;
+  std::string path;
+};
+
+std::string ExeDir() {
+  char buf[MAX_PATH] = {};
+  const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+  std::string p(buf, n);
+  const size_t slash = p.find_last_of("\\/");
+  return slash == std::string::npos ? std::string(".") : p.substr(0, slash);
+}
+
+std::string ProfilePath() {
+  const char* p = std::getenv("PDC_ONLINE_PROFILE");
+  if (p && *p) {
+    return p;
+  }
+  return (std::filesystem::path(ExeDir()) / "online_profile.ini").string();
+}
+
+// Display name printed by XAM and sent in the player descriptor; keep it to 15 printable
+// ASCII chars (the title's gamertag buffers are 16 chars incl. terminator).
+std::string SanitizeGamertag(const std::string& in) {
+  std::string out;
+  for (char c : in) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    if (u >= 0x20 && u <= 0x7E) {
+      out.push_back(c);
+    }
+    if (out.size() >= 15) {
+      break;
+    }
+  }
+  while (!out.empty() && out.back() == ' ') {
+    out.pop_back();
+  }
+  if (out.empty()) {
+    out = "Player";
+  }
+  return out;
+}
+
+u64 MakeRandomXuid() {
+  u64 v = (static_cast<u64>(GetTickCount64()) << 21) ^
+          (static_cast<u64>(GetCurrentProcessId()) << 37) ^
+          static_cast<u64>(
+              std::chrono::high_resolution_clock::now().time_since_epoch().count());
+  v ^= v >> 33;
+  v *= 0xff51afd7ed558ccdull;
+  v ^= v >> 33;
+  v *= 0xc4ceb9fe1a85ec53ull;
+  v ^= v >> 33;
+  return v ? v : 0x1000000000000001ull;
+}
+
+void SaveProfile(const OnlineProfile& p) {
+  std::FILE* f = std::fopen(p.path.c_str(), "wb");
+  if (!f) {
+    return;
+  }
+  std::fprintf(f, "# PDC Pro Tour online profile (edit name= to pick your display name)\n");
+  std::fprintf(f, "name=%s\n", p.name.c_str());
+  std::fprintf(f, "xuid=%016llX\n", static_cast<unsigned long long>(p.xuid));
+  std::fprintf(f, "wins=%u\n", p.wins);
+  std::fprintf(f, "losses=%u\n", p.losses);
+  std::fclose(f);
+}
+
+const OnlineProfile& GetProfile() {
+  static const OnlineProfile prof = [] {
+    OnlineProfile p;
+    p.path = ProfilePath();
+    bool dirty = false;
+    if (std::FILE* f = std::fopen(p.path.c_str(), "rb")) {
+      char line[512];
+      while (std::fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) {
+          s.pop_back();
+        }
+        const size_t eq = s.find('=');
+        if (eq == std::string::npos || (!s.empty() && s[0] == '#')) {
+          continue;
+        }
+        const std::string k = s.substr(0, eq);
+        const std::string v = s.substr(eq + 1);
+        if (k == "name" && !v.empty()) {
+          p.name = SanitizeGamertag(v);
+        } else if (k == "xuid") {
+          p.xuid = std::strtoull(v.c_str(), nullptr, 16);
+        } else if (k == "wins") {
+          p.wins = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        } else if (k == "losses") {
+          p.losses = static_cast<u32>(std::strtoul(v.c_str(), nullptr, 10));
+        }
+      }
+      std::fclose(f);
+    } else {
+      dirty = true;
+    }
+    p.name = SanitizeGamertag(p.name);
+    if (p.xuid == 0) {
+      p.xuid = MakeRandomXuid();
+      dirty = true;
+    }
+    if (dirty) {
+      SaveProfile(p);
+    }
+    return p;
+  }();
+  return prof;
+}
+
+OnlineProfile& MutableProfile() {
+  // GetProfile() caches the loaded values; reload into a mutable copy on first use.
+  static OnlineProfile prof = GetProfile();
+  return prof;
+}
+
+void SaveProfile() { SaveProfile(MutableProfile()); }
+
+void RecordMatchResult(bool local_won) {
+  OnlineProfile& p = MutableProfile();
+  if (local_won) {
+    ++p.wins;
+  } else {
+    ++p.losses;
+  }
+  SaveProfile(p);
+  REXLOG_INFO("ONLINE RESULT: {} — local record {}W-{}L (profile {})", local_won ? "WIN" : "LOSS",
+              p.wins, p.losses, p.path);
+}
+
+// Per-instance identity (defaults: the profile; test driver overrides via env).
 u64 PlayerXuid() {
   static const u64 xuid = [] {
     const char* s = std::getenv("PDC_ONLINE_XUID");
     if (s && *s) {
       return static_cast<u64>(std::strtoull(s, nullptr, 16));
     }
-    return kPlayerXuid;
+    return GetProfile().xuid;
   }();
   return xuid;
 }
@@ -59,10 +208,262 @@ u64 PlayerXuid() {
 const std::string& PlayerName() {
   static const std::string name = [] {
     const char* s = std::getenv("PDC_ONLINE_NAME");
-    return std::string(s && *s ? s : "Player");
+    if (s && *s) {
+      return SanitizeGamertag(s);
+    }
+    return GetProfile().name;
   }();
   return name;
 }
+
+// ---------------------------------------------------------------------------
+// Network helpers: local IPv4 detection, LAN session discovery (UDP 27011), join-by-IP.
+// ---------------------------------------------------------------------------
+constexpr u16 kTitlePort = 27010;
+constexpr u16 kDiscoveryPort = 27011;
+
+bool ParseIpv4(const char* s, u32& out) {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  if (!s || std::sscanf(s, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
+    return false;
+  }
+  if (a > 255 || b > 255 || c > 255 || d > 255) {
+    return false;
+  }
+  out = (a << 24) | (b << 16) | (c << 8) | d;
+  return true;
+}
+
+u32 DetectLanIp() {
+  WSADATA wsa{};
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  // Best: ask the routing table which local source address reaches the outside world (UDP
+  // connect sends nothing; getsockname then returns the default-route interface's IP).
+  {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s != INVALID_SOCKET) {
+      sockaddr_in dst{};
+      dst.sin_family = AF_INET;
+      dst.sin_port = htons(53);
+      dst.sin_addr.s_addr = htonl(0x08080808u);  // 8.8.8.8
+      if (connect(s, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) == 0) {
+        sockaddr_in local{};
+        int len = sizeof(local);
+        if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
+          const u32 ip = ntohl(local.sin_addr.s_addr);
+          if (ip != 0 && (ip >> 24) != 127) {
+            closesocket(s);
+            return ip;
+          }
+        }
+      }
+      closesocket(s);
+    }
+  }
+  char host[256] = {};
+  if (gethostname(host, sizeof(host)) == 0) {
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    addrinfo* res = nullptr;
+    if (getaddrinfo(host, nullptr, &hints, &res) == 0) {
+      u32 fallback = 0;
+      for (addrinfo* p = res; p; p = p->ai_next) {
+        const auto* sa = reinterpret_cast<const sockaddr_in*>(p->ai_addr);
+        const u32 ip = ntohl(sa->sin_addr.s_addr);
+        const u32 a = ip >> 24;
+        if (a == 127 || ip == 0 || a >= 224) {
+          continue;
+        }
+        const bool priv = (a == 10) || (a == 192 && ((ip >> 16) & 0xFF) == 168) ||
+                          (a == 172 && ((ip >> 16) & 0xFF) >= 16 && ((ip >> 16) & 0xFF) <= 31);
+        if (priv) {
+          freeaddrinfo(res);
+          return ip;
+        }
+        if (!fallback) {
+          fallback = ip;
+        }
+      }
+      freeaddrinfo(res);
+      if (fallback) {
+        return fallback;
+      }
+    }
+  }
+  return 0x7F000001u;
+}
+
+// Address put into the session XNADDR (what the other machine will connect to): explicit
+// PDC_ONLINE_ADVERTISE_IP wins, otherwise the detected LAN IPv4, otherwise loopback.
+u32 AdvertiseIp() {
+  const char* adv = std::getenv("PDC_ONLINE_ADVERTISE_IP");
+  u32 ip = 0;
+  if (adv && *adv && ParseIpv4(adv, ip)) {
+    return ip;
+  }
+  return DetectLanIp();
+}
+
+#pragma pack(push, 1)
+struct DiscoveryPacket {
+  char magic[4];  // "PDCD"
+  u8 kind;        // 0 = announce, 1 = query
+  u8 reserved[3];
+  u32 port;
+  u64 xuid;
+  u8 info[60];
+  char name[16];
+};
+#pragma pack(pop)
+
+std::mutex g_disc_mutex;
+bool g_host_announce = false;
+DiscoveryPacket g_host_packet{};
+bool g_joiner_found = false;
+DiscoveryPacket g_joiner_packet{};
+u64 g_joiner_seen_ms = 0;
+std::atomic<bool> g_disc_started{false};
+
+void SendDiscovery(SOCKET s, const DiscoveryPacket& pkt, u32 dst_ip) {
+  sockaddr_in to{};
+  to.sin_family = AF_INET;
+  to.sin_addr.s_addr = htonl(dst_ip);
+  to.sin_port = htons(kDiscoveryPort);
+  sendto(s, reinterpret_cast<const char*>(&pkt), sizeof(pkt), 0, reinterpret_cast<const sockaddr*>(&to),
+         sizeof(to));
+}
+
+void DiscoveryThreadMain() {
+  WSADATA wsa{};
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (s == INVALID_SOCKET) {
+    return;
+  }
+  BOOL yes = TRUE;
+  setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+  setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&yes), sizeof(yes));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  addr.sin_port = htons(kDiscoveryPort);
+  if (bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
+    REXLOG_INFO("ONLINE LAN: discovery bind 27011 failed ({})", WSAGetLastError());
+    closesocket(s);
+    return;
+  }
+  u_long nonblock = 1;
+  ioctlsocket(s, FIONBIO, &nonblock);
+  u64 last_announce = 0;
+  for (;;) {
+    const u64 now = GetTickCount64();
+    for (;;) {
+      DiscoveryPacket pkt{};
+      sockaddr_in from{};
+      int fromlen = sizeof(from);
+      const int n = recvfrom(s, reinterpret_cast<char*>(&pkt), sizeof(pkt), 0,
+                             reinterpret_cast<sockaddr*>(&from), &fromlen);
+      if (n <= 0) {
+        break;
+      }
+      if (n < static_cast<int>(sizeof(DiscoveryPacket)) || std::memcmp(pkt.magic, "PDCD", 4) != 0) {
+        continue;
+      }
+      if (pkt.kind == 0) {
+        if (pkt.xuid == PlayerXuid()) {
+          continue;  // our own announcement
+        }
+        std::lock_guard<std::mutex> lk(g_disc_mutex);
+        g_joiner_packet = pkt;
+        g_joiner_seen_ms = now;
+        g_joiner_found = true;
+      } else if (pkt.kind == 1) {
+        // Query: reply with an immediate broadcast if we are hosting.
+        DiscoveryPacket reply{};
+        bool host = false;
+        {
+          std::lock_guard<std::mutex> lk(g_disc_mutex);
+          if (g_host_announce) {
+            reply = g_host_packet;
+            reply.kind = 0;
+            host = true;
+          }
+        }
+        if (host) {
+          SendDiscovery(s, reply, 0xFFFFFFFFu);
+          SendDiscovery(s, reply, 0x7F000001u);
+        }
+      }
+    }
+    // Periodic announcement while hosting.
+    DiscoveryPacket out{};
+    bool announce = false;
+    {
+      std::lock_guard<std::mutex> lk(g_disc_mutex);
+      if (g_host_announce && now - last_announce >= 900) {
+        out = g_host_packet;
+        out.kind = 0;
+        announce = true;
+        last_announce = now;
+      }
+    }
+    if (announce) {
+      SendDiscovery(s, out, 0xFFFFFFFFu);
+      SendDiscovery(s, out, 0x7F000001u);
+    }
+    Sleep(40);
+  }
+}
+
+void EnsureDiscoveryThread() {
+  if (g_disc_started.exchange(true)) {
+    return;
+  }
+  std::thread(DiscoveryThreadMain).detach();
+}
+
+void BroadcastDiscoveryQuery() {
+  WSADATA wsa{};
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (s == INVALID_SOCKET) {
+    return;
+  }
+  BOOL yes = TRUE;
+  setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&yes), sizeof(yes));
+  DiscoveryPacket q{};
+  std::memcpy(q.magic, "PDCD", 4);
+  q.kind = 1;
+  q.xuid = PlayerXuid();
+  SendDiscovery(s, q, 0xFFFFFFFFu);
+  SendDiscovery(s, q, 0x7F000001u);
+  closesocket(s);
+}
+
+// Wait up to wait_ms for a fresh LAN announcement. Returns true and fills `out` if found.
+bool LanLookupHost(DiscoveryPacket& out, u64 fresh_ms, int wait_ms) {
+  EnsureDiscoveryThread();
+  BroadcastDiscoveryQuery();
+  const u64 start = GetTickCount64();
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> lk(g_disc_mutex);
+      if (g_joiner_found && GetTickCount64() - g_joiner_seen_ms <= fresh_ms) {
+        out = g_joiner_packet;
+        return true;
+      }
+    }
+    if (static_cast<int>(GetTickCount64() - start) >= wait_ms) {
+      return false;
+    }
+    Sleep(30);
+  }
+}
+
+// Host/guest role of this process's online session (set by XSessionCreate): player index 0 is
+// the host, index 1 the guest.
+bool g_local_is_host = false;
 
 // X_STORAGE_BUILD_SERVER_PATH (XLiveBase 0x58035), 0x28 bytes.
 struct XStorageBuildServerPath {
@@ -894,14 +1295,7 @@ void HandleXgiSessionCreate(u8* base, u32 buffer_ptr) {
   for (int i = 0; i < 8; i += 4) {
     put32(i, static_cast<u32>(next()));
   }
-  const char* adv = std::getenv("PDC_ONLINE_ADVERTISE_IP");
-  u32 ip = 0x7F000001u;
-  if (adv && *adv) {
-    unsigned a = 0, b = 0, c = 0, d = 0;
-    if (std::sscanf(adv, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
-      ip = (a << 24) | (b << 16) | (c << 8) | d;
-    }
-  }
+  const u32 ip = AdvertiseIp();
   put32(8, ip);
   put32(12, ip);
   put16(16, 3074);
@@ -923,11 +1317,30 @@ void HandleXgiSessionCreate(u8* base, u32 buffer_ptr) {
   REXLOG_INFO("ONLINE: XGI XSessionCreate host: filled session info at {:#x} [{}]", info_ptr,
               HexDump(base, info_ptr, 60));
   WriteLiveHostSession(info, PlayerXuid(), PlayerName());
+  g_local_is_host = true;
+  EnsureDiscoveryThread();
+  {
+    std::lock_guard<std::mutex> lk(g_disc_mutex);
+    std::memset(&g_host_packet, 0, sizeof(g_host_packet));
+    std::memcpy(g_host_packet.magic, "PDCD", 4);
+    g_host_packet.kind = 0;
+    g_host_packet.port = kTitlePort;
+    g_host_packet.xuid = PlayerXuid();
+    std::memcpy(g_host_packet.info, info, 60);
+    std::strncpy(g_host_packet.name, PlayerName().c_str(), sizeof(g_host_packet.name) - 1);
+    g_host_announce = true;
+  }
+  REXLOG_INFO("ONLINE LAN: announcing session at {}.{}.{}.{}:{} as '{}'", (ip >> 24) & 0xFF,
+              (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, kTitlePort, PlayerName());
 }
 
 void HandleXgiSessionDelete(u8* base, u32 buffer_ptr) {
   if (buffer_ptr < 0x10000) {
     return;
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_disc_mutex);
+    g_host_announce = false;
   }
   const std::string path = SessionDirectoryFile();
   std::remove(path.c_str());
@@ -953,6 +1366,46 @@ void LogXgiSessionStatsMsg(u8* base, u32 message, u32 buffer_ptr, u32 buffer_len
       "ONLINE: XGI session-stats msg=0x{:08X} len={} obj={:#x} xuid={:#x} num_views={} views_ptr={:#x}",
       message, buffer_length, ReadBe32(base, buffer_ptr), ReadBe64(base, buffer_ptr + 8),
       ReadBe32(base, buffer_ptr + 16), ReadBe32(base, buffer_ptr + 20));
+  const u32 views_ptr = ReadBe32(base, buffer_ptr + 20);
+  if (message == 0x000B0025 && views_ptr >= 0x10000) {
+    REXLOG_INFO("ONLINE:   views[{}]", HexDump(base, views_ptr, 0x60));
+  }
+}
+
+void BuildSessionInfo(u8* info, u32 ip, u64 xuid, u64 seed) {
+  std::memset(info, 0, 60);
+  auto next = [&seed]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+  };
+  for (int i = 0; i < 8; i += 4) {
+    const u32 v = static_cast<u32>(next());
+    info[i + 0] = static_cast<u8>(v >> 24);
+    info[i + 1] = static_cast<u8>(v >> 16);
+    info[i + 2] = static_cast<u8>(v >> 8);
+    info[i + 3] = static_cast<u8>(v);
+  }
+  auto put32 = [info](int off, u32 v) {
+    info[off + 0] = static_cast<u8>(v >> 24);
+    info[off + 1] = static_cast<u8>(v >> 16);
+    info[off + 2] = static_cast<u8>(v >> 8);
+    info[off + 3] = static_cast<u8>(v);
+  };
+  put32(8, ip);   // XNADDR.ina
+  put32(12, ip);  // XNADDR.inaOnline
+  info[16] = 0x0C;
+  info[17] = 0x02;  // wPortOnline = 3074
+  info[18] = 0x02;
+  info[19] = 0x00;
+  for (int i = 0; i < 4; ++i) {
+    info[20 + i] = static_cast<u8>(xuid >> (24 - i * 8));
+  }
+  info[24] = 0x01;
+  for (int i = 0; i < 16; ++i) {
+    info[0x2C + i] = static_cast<u8>(next() & 0xFF);
+  }
 }
 
 void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
@@ -981,15 +1434,50 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   if (ctx_ptr >= 0x10000) {
     REXLOG_INFO("ONLINE:   ctx   [{}]", HexDump(base, ctx_ptr, num_ctx * 8));
   }
-  // Prefer a real host session advertised in the local directory; fall back to the synthetic
-  // session (PDC_ONLINE_SEARCH=fake) when nobody is hosting.
+  // Find a host, in order: local session directory (same-PC), explicit join-by-IP
+  // (PDC_ONLINE_HOST=ip[:port]), LAN UDP broadcast discovery, then optional
+  // PDC_ONLINE_SEARCH=fake synthetic session.
   u8 host_info[60] = {};
   u64 host_xuid = 0;
   std::string host_name;
-  const bool have_host = ReadLiveHostSession(host_info, host_xuid, host_name);
+  const char* source = nullptr;
+  if (ReadLiveHostSession(host_info, host_xuid, host_name)) {
+    source = "local-dir";
+  }
+  if (!source) {
+    const char* join = std::getenv("PDC_ONLINE_HOST");
+    if (join && *join) {
+      char ipstr[64] = {};
+      size_t n = 0;
+      while (join[n] && join[n] != ':' && n + 1 < sizeof(ipstr)) {
+        ipstr[n] = join[n];
+        ++n;
+      }
+      u32 ip = 0;
+      if (ParseIpv4(ipstr, ip)) {
+        BuildSessionInfo(host_info, ip, 0,
+                         static_cast<u64>(std::time(nullptr)) ^ (ip * 0x9E3779B97F4A7C15ull));
+        host_xuid = 0;
+        host_name = "Host";
+        source = "join-by-ip";
+      } else {
+        REXLOG_INFO("ONLINE: PDC_ONLINE_HOST='{}' is not an IPv4 address", join);
+      }
+    }
+  }
+  if (!source) {
+    DiscoveryPacket dp{};
+    if (LanLookupHost(dp, 4000, 900)) {
+      std::memcpy(host_info, dp.info, 60);
+      host_xuid = dp.xuid;
+      host_name.assign(dp.name, strnlen(dp.name, sizeof(dp.name)));
+      source = "lan";
+    }
+  }
   const char* mode = std::getenv("PDC_ONLINE_SEARCH");
   const bool fake = mode && std::strcmp(mode, "fake") == 0;
-  if (!have_host && !fake) {
+  if (!source && !fake) {
+    REXLOG_INFO("ONLINE: XSessionSearchEx: no host found (local dir / join-by-ip / LAN) — 0 results");
     return;
   }
   if (results_ptr < 0x10000 || results_size < 0x64) {
@@ -1003,9 +1491,9 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
   WriteBe32(base, header_addr + 0, 1);              // search_results_count
   WriteBe32(base, header_addr + 4, result_addr);    // search_results_ptr
   // XSESSION_SEARCHRESULT: XSESSION_INFO (0x3C) + slot counts + props/ctx.
-  if (have_host) {
+  if (source) {
     std::memcpy(base + result_addr, host_info, 60);
-    REXLOG_INFO("ONLINE:   using local host session xuid={:016X} name='{}' info=[{}]", host_xuid,
+    REXLOG_INFO("ONLINE:   using {} host session xuid={:016X} name='{}' info=[{}]", source, host_xuid,
                 host_name, HexDump(base, result_addr, 60));
   } else {
     static const u8 kSessionId[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
@@ -1037,7 +1525,7 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
     std::memcpy(base + props_dst, base + props_ptr, num_props * 24);
   }
   REXLOG_INFO("ONLINE:   wrote search result ({}) result={:#x} ctx={:#x} props={:#x}",
-              have_host ? "local host" : "fake", result_addr, ctx_dst, props_dst);
+              source ? source : "fake", result_addr, ctx_dst, props_dst);
 }
 
 u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base,
@@ -2171,8 +2659,26 @@ REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
 // Logs the winner and the per-player leg/set counters (globals 0x82853494..) after the update.
 REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
   original(ctx, winner);
-  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr) {
-    u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (!ExperimentEnabled()) {
+    return;
+  }
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  // W/L bookkeeping: when the match-over flag (0x82853241) is set, this leg was the match
+  // winner. Player index 0 = session host, 1 = guest.
+  static bool match_result_recorded = false;
+  const bool match_over = base[0x82853241] != 0;
+  if (match_over && !match_result_recorded) {
+    match_result_recorded = true;
+    if (winner == 0 || winner == 1) {
+      const u32 local_index = g_local_is_host ? 0u : 1u;
+      RecordMatchResult(winner == local_index);
+    } else {
+      REXLOG_INFO("ONLINE RESULT: winner={} (team/unknown) — not recorded", winner);
+    }
+  } else if (!match_over) {
+    match_result_recorded = false;
+  }
+  if (std::getenv("PDC_ONLINE_TRACE") != nullptr) {
     REXLOG_INFO("ONLINE LEG: winner={} legs=[{},{}] sets=[{},{}] sets4={} leg#={} target={} end={}",
                 winner, ReadBe32(base, 0x82853494), ReadBe32(base, 0x82853498),
                 ReadBe32(base, 0x828534A4), ReadBe32(base, 0x828534A8), ReadBe32(base, 0x8285348C),

@@ -1,9 +1,10 @@
 # Online / Xbox LIVE — research notes (branch `online`)
 
-**Status: two instances on one PC find each other, join the same session, reach the online
-*Match Settings* lobby, play a full 1v1 match (legs → sets → Final Score → stats upload →
-session end) and return to the lobby for a rematch loop.** `main` is untouched and remains the
-known-good offline build.
+**Status: the online 1v1 flow works end-to-end — discover/join, lobby, full match (legs →
+sets → Final Score → stats upload → session end), rematch loop. Two instances on one PC or on
+the same LAN (UDP discovery + auto LAN IP, cross-IP verified) play; player profile (name,
+persistent XUID, W/L record) and join-by-IP (`PDC_ONLINE_HOST`) are in. Relay/rendezvous
+server + launcher to come.** `main` is untouched and remains the known-good offline build.
 
 ## Two-window lobby (latest)
 
@@ -176,6 +177,50 @@ Running `.tools/two_instances.ps1` longer shows the full online match boot:
     `sub_8237A100` detour (legs/sets/leg#/target/end globals), and the test-play override
     above. `two_instances.ps1` also accepts `THROW:<count>:<pullMs>` to vary the pull-back
     hold time (for natural aim/ring calibration runs).
+
+## Different computers, profiles and W/L (added)
+
+- **Player profile** (`online_profile.ini` next to the exe, or `PDC_ONLINE_PROFILE=<path>`):
+  INI-style text file, editable by hand (a launcher UI can come later):
+  ```
+  name=Alex
+  xuid=1111222233334444
+  wins=0
+  losses=0
+  ```
+  `xuid` is generated randomly on first run and stays fixed; **identity is the XUID**, `name`
+  is just the displayed gamertag (sanitised to 15 printable ASCII chars, default `Player`).
+  `PDC_ONLINE_NAME` / `PDC_ONLINE_XUID` env vars still override the file (used by the
+  two-window driver). Without a central registry two players can pick the same display name
+  (distinguished by XUID); a later launcher/server registry can enforce unique names.
+- **W/L statistics**: in the `sub_8237A100` detour, when the match-over flag (`0x82853241`)
+  becomes set on the final leg, the winner index (0 = session host, 1 = guest) is compared
+  with this machine's role and the profile's `wins`/`losses` are updated and saved; log line
+  `ONLINE RESULT: WIN|LOSS — local record XW-YL`. Verified in `two32`: Alex 0-0→1-0, Sam
+  2-1→2-2. (The title's own `XSessionWriteStats` views are also dumped with `PDC_ONLINE_TRACE`
+  for future stat/leaderboard work; server-side W/L/leaderboards come with the relay.)
+- **Advertised address**: `PDC_ONLINE_ADVERTISE_IP` if set, else auto-detected LAN IPv4
+  (routing-table trick: UDP connect to 8.8.8.8 + `getsockname` → default-route interface IP,
+  here 192.168.1.164; fallback hostname private IP, then 127.0.0.1). For internet play
+  without a relay, set `PDC_ONLINE_ADVERTISE_IP=<public IP>` / forward TCP 27010 to the host
+  and let the joiner use `PDC_ONLINE_HOST=<host ip>`; allow the exe through Windows Firewall
+  (inbound TCP 27010 on host, UDP 27011 for discovery).
+- **LAN discovery (UDP 27011)**: while hosting, the host broadcasts a `PDCD` announcement
+  (kind, port 27010, xuid, 60-byte `XSESSION_INFO`, name) to 255.255.255.255:27011 every
+  ~0.9 s and answers query broadcasts immediately. A joiner binds UDP 27011, broadcasts a
+  query, and waits up to 0.9 s for a fresh announcement. `XSessionSearchEx` resolves the host
+  in this order: local `PDC_ONLINE_DIR\host.txt` (same-PC) → `PDC_ONLINE_HOST=<ipv4>`
+  (join-by-IP, synthetic XSESSION_INFO to `<ip>`:27010) → LAN discovery → `PDC_ONLINE_SEARCH=fake`
+  → 0 results. The title still self-connects via loopback (`XNetGetTitleXnAddr`) and listens
+  on all interfaces (0.0.0.0:27010).
+- **Cross-IP verified on one PC** (`two31`/`two32` with separate `PDC_ONLINE_DIR` dirs so no
+  `host.txt` is shared): host announced `192.168.1.164:27010 as 'Alex'`; join logged
+  `using lan host session xuid=1111222233334444 name='Alex'` with XNADDR IP `C0A801A4`
+  (=192.168.1.164) and the host accepted a connection from `192.168.1.164` (not loopback);
+  lobby + full match + W/L worked. `PDC_ONLINE_HOST=<ip>` (join-by-IP) is wired into the same
+  search path for internet/direct play across networks.
+- **Still to do**: rendezvous/relay server (NAT transversal + unique name registry + global
+  leaderboards), launcher/name-picker UI.
 
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 
