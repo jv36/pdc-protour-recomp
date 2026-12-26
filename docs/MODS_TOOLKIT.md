@@ -131,6 +131,46 @@ format as this toolkit and the game loader:
 - When a game folder isn't configured yet, the tab explains that game files must be set up
   first; once installed, `C:\PDC TEST\mods` is used for the usual install layout.
 
+## Desktop Mod Creator UI (`launcher/PDCModCreator`)
+
+`PDCModCreator.exe` is a WPF app with the same visual style as the launcher. It wraps the
+Python toolkit for the selected game folder (`<InstallDir>/mods`, with the same auto-detection
+as `pdcmod`) and talks to `tools/pdcmod.py` under the hood, so no binaries are edited by the
+UI itself.
+
+Tabs:
+
+- **Mod** — list installed mods (`mod.json` metadata), enable/disable checkboxes, create a new
+  mod (name/description/author), pack the selected mod to `.zip`, open the mods/local folder.
+- **Text** — pick any `Text/Menu/Menu_*.asrBE` or `Text/Network/Network_*.asrBE`, search keys
+  or values, select a key, edit the value and save it into the selected mod.
+- **Graphics** — character swap (roster slot <- source model), dartboard swap, arena level
+  swap (optional loading screen), FMV replacement (`.bik` picker).
+- **Audio** — list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
+  another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
+  the 180 song (writes `audio/180.wav` + `mod.json`).
+
+Run from the repo (Python + toolkit found automatically):
+
+```powershell
+dotnet build launcher\PDCModCreator\PDCModCreator.csproj -c Release
+launcher\PDCModCreator\bin\Release\net9.0-windows\PDCModCreator.exe
+# optional: --game "C:\PDC TEST" --mods-dir "C:\PDC TEST\mods"
+```
+
+Build/publish a self-contained single-file exe:
+
+```powershell
+dotnet publish launcher\PDCModCreator\PDCModCreator.csproj -c Release -r win-x64 `
+  --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -o dist
+```
+
+If `PDCModCreator.exe` is placed next to a `tools\pdcmod.py` folder it finds the toolkit
+automatically (`PDC_TOOLKIT` env overrides the script path, `PDC_PYTHON` the interpreter).
+Python 3 is required on the host; mod creation runs asynchronously with a busy status and
+reports errors from the toolkit in the footer.
+
 ## Verified end to end
 
 - `new` + `text-set ... S_EXHIBITION "Tournament Mode"` (longer than the original)

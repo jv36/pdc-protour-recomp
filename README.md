@@ -28,7 +28,9 @@ For now, fully working:
   server-side W/L stats, via a self-hosted relay server (`server/`) and the launcher
 - launcher: account sign-in, install/update flow, display/resolution/quality/V-Sync settings,
   **Skip intro to main menu**, and a **Mods** tab (enable/disable/reorder/install/remove mods;
-  see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`)
+  see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`); plus a launcher-styled **Mod Creator** WPF UI
+  (`launcher/PDCModCreator`) wrapping the toolkit (text, character/dartboard/arena/FMV swaps,
+  walkout song swaps, 180 song)
 
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.
@@ -262,6 +264,7 @@ CMakePresets.json           stock ReXGlue presets (win-amd64, etc.)
 src/main.cpp                PdcProtourApp: ROV/FSI defaults, cache: mount, mods/ VFS overlay loader
 src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks + skip-intro + experimental 180-song hook
 launcher/                   PDCLauncher WPF app + PDCLauncher.Core (server client, installer, launcher)
+launcher/PDCModCreator/     launcher-styled WPF Mod Creator UI wrapping tools/pdcmod.py
 server/                     Python 3 online server (accounts, lobbies, TCP relay, W/L stats) + deploy files
 tools/pdcmod.py             mod creator toolkit (CLI + wizard, pure-Python XCTD/LZX unpacker)
 docs/ONLINE.md              online protocol, launcher/server notes and reverse-engineering log

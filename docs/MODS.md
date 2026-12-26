@@ -227,8 +227,9 @@ python tools\pdcmod.py song-180 my-mod 180.wav
 ```
 
 It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/ASTS/RSCF
-editors, mod zip pack/install and an interactive `wizard`. Full command reference and
-limits: `docs/MODS_TOOLKIT.md`.
+editors, mod zip pack/install and an interactive `wizard`; `launcher/PDCModCreator` is a
+launcher-styled WPF UI over the same toolkit. Full command reference and limits:
+`docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)
 
