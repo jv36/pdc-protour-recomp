@@ -1,8 +1,9 @@
 # Online / Xbox LIVE — research notes (branch `online`)
 
-**Status: two instances on one PC now find each other, join the same session and both reach
-the online *Match Settings* lobby. The match itself does not start yet.** This branch holds the
-research and experimental hooks. `main` is untouched and remains the known-good offline build.
+**Status: two instances on one PC find each other, join the same session, reach the online
+*Match Settings* lobby, start the match and actually play a real 1v1 leg online** (scores
+decrement on both screens; rules like double-in/double-out are enforced by the title). `main`
+is untouched and remains the known-good offline build.
 
 ## Two-window lobby (latest)
 
@@ -98,14 +99,47 @@ Running `.tools/two_instances.ps1` longer shows the full online match boot:
   bug in the driver): host and guest both send `T9` frames from their own `THROW` sequences
   (`x=0.0, y≈-0.75..-0.94, power≈90, flags 0x500000B0`), and each side receives the other's
   darts; darts render on both screens and turns alternate normally.
-- **Open issue — score/leg accounting:** the HUD `Sets / Legs / score` (and the arena
-  scoreboard) stays at the starting value (`501`/`701`) across many complete turns on both
-  windows, even when darts visibly stick in the treble 20. The sync messages `T8`/`T9`/`TA`
-  flow and turns advance (see `T8` fields: aim x/y, own state + phase counter, opponent
-  state + phase counter, 0, dart index 1..3, turn counter), so the missing piece is how the
-  online match module turns the received `T9` results into scores / leg wins (`TC/TD/TE`
-  events never appear on the wire). This is the next thing to work out in
-  `0x8232Dxxx–0x8233Fxxx`.
+- **Online scoring / rules (solved, `two20`)** — the HUD staying at the starting score in
+  `two16`/`two17` was **not** a missing score update: those matches had **double-in**
+  enabled, and our scripted throws always hit single 20. In `two20` (301, double-in off) the
+  scores decremented correctly on both screens (`301→281→261→241→221→201`).
+  - **Match object**: `sub_8237DEA8` (factory, switch on global `0x828534FC`) builds a
+    212-byte object (constructor `sub_82382A18` / base `sub_8237E498`, vtable `0x82107324`).
+    Field `+4` = mode `1..6` = `{301,501,701} × {0,1}`; `+200/+204` = start score;
+    `+208` = double-in flag; `+100` = player count; per-player entries at `+152 + 12*i`:
+    `+0` remaining score, `+4` total scored, `+8` double-in-still-required flag
+    (copied from `+208` by `sub_82382A88`); `+24` = current player index; `+32` = last/winner
+    player; `+44` = bust flag; `+46` = leg-won (checkout) flag; `+64..` / `+120..` state.
+  - The join snapshot `T0` (88 B) carries the settings: `+30` u16 start score
+    (`0x012D/0x01F5/0x02BD`), `+34` u16 double-in flag (0 on the 301 runs, 1 on the
+    501/701 runs), `+38` u16 / `+42` u16 = other lobby options.
+  - **Dart result handler** = vtable`[+36]` = **`sub_82382AD0(obj, result)`**, called from
+    the tick's `sub_8237E6C0` path. It decodes the hit byte at `result+36`
+    (`(sector << 2) | ring`, bit1 = double, bit0 = treble):
+    - double-in check first: if the player's entry flag `+8` is set and the dart is not a
+      double (`hit & 2 == 0`), it jumps to the exit path (`0x82383114`) **without clearing
+      the flag** (score unchanged); a double or a no-double-in match falls through, clears
+      the flag and scores.
+    - adds the points to entry`+4` (total scored) and computes `remaining - points`; updates
+      entry`+0` on success; checkout requires `remaining == 0` **with a double** (otherwise
+      bust); bust/leaving 1 resets entry`+0` to start score, sets byte `+44` and calls
+      `sub_82383B00(16,-1,-1)`; a valid checkout writes 0, sets byte `+46`; the tick then
+      calls `sub_8237A100([obj+32])`, which increments the winner's leg counter
+      (`0x82853494 + 4*winner`, sets at `0x8285348C` for "player 4") and calls
+      `sub_82379E08()`.
+  - **Leg transition verified (`two23`)**: in a 501 double-in match, the host checked out with
+    D20 (`rem=40→0`, `obj46=1`); `sub_8237A100(0)` fired on **both** host and guest
+    (`ONLINE LEG: winner=0 legs=[1,0] sets=[0,0]`), the HUD switched to
+    `Sets 0 / Legs 1`, and leg 2 started automatically on both sides with scores reset to
+    501 and the double-in flag re-armed (guest threw first in leg 2). All darts stayed in
+    sync between host and guest logs through both legs.
+  - Diagnostics added: `PDC_ONLINE_SCAN_SCORE=1` (VirtualQuery-guarded scan of committed
+    writable memory for 301/501/701 u32/f32 candidates, then logs every change),
+    `PDC_ONLINE_DUMP_VT=1` (dumps the match/throw vtables and ring geometry constants),
+    `ONLINE DART:` trace in the `sub_82382AD0` detour, `ONLINE LEG:` trace in the
+    `sub_8237A100` detour, and `PDC_ONLINE_TEST_PLAY=1` (test-only: overrides the dart hit
+    byte to a checkout-aware target so scripted throws can open double-in and finish legs —
+    used to verify leg/set/match flow).
 
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 

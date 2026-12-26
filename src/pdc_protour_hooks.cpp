@@ -5,12 +5,15 @@
 //
 // See docs/ONLINE.md for the findings and the plan.
 
+#include <windows.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include <rex/kernel/export.h>
 #include <rex/kernel/title_runtime.h>
@@ -119,6 +122,10 @@ u64 ReadBe64(const u8* base, u32 guest_addr);
 void WriteBe32(u8* base, u32 guest_addr, u32 value);
 void WriteBe64(u8* base, u32 guest_addr, u64 value);
 std::string HexDump(const u8* base, u32 addr, u32 count);
+
+// Set when the online match tick reports a dart result (sub_8237E6C0); used by the
+// PDC_ONLINE_SCAN_SCORE diagnostic below.
+bool g_match_dart_scored = false;
 
 bool ExperimentEnabled() {
   static const bool enabled = [] { return std::getenv("PDC_ONLINE_EXPERIMENT") != nullptr; }();
@@ -1169,12 +1176,31 @@ void TraceOnlineState(u8* base) {
   if (!enabled) {
     return;
   }
+  // One-time vtable dump (PDC_ONLINE_DUMP_VT=1): match object vtable 0x82107324 and friends.
+  if (std::getenv("PDC_ONLINE_DUMP_VT") != nullptr) {
+    static bool vtdumped = false;
+    if (!vtdumped) {
+      vtdumped = true;
+      for (u32 a = 0x821072E0u; a < 0x821073A0u; a += 0x10u) {
+        REXLOG_INFO("ONLINE VT: {:#x}: {}", a, HexDump(base, a, 0x10));
+      }
+      for (u32 a = 0x820F6940u; a < 0x820F6980u; a += 0x10u) {
+        REXLOG_INFO("ONLINE VT: {:#x}: {}", a, HexDump(base, a, 0x10));
+      }
+      const u32 consts[] = {0x8207AF80u, 0x8207AFA0u, 0x8207AFC0u, 0x8207AFE0u, 0x8207B000u,
+                            0x8207B020u, 0x820E5BF0u, 0x820E5E10u, 0x820E6700u, 0x826A8270u};
+      for (u32 a : consts) {
+        REXLOG_INFO("ONLINE VT: {:#x}: {}", a, HexDump(base, a, 0x20));
+      }
+    }
+  }
   // One-time scan of the loaded title image for pointers to interesting online functions.
   if (std::getenv("PDC_ONLINE_SCAN") != nullptr) {
     static bool scanned = false;
     if (!scanned) {
       scanned = true;
-      const u32 targets[] = {0x82215460u, 0x82219860u, 0x8220DE50u, 0x8220DDD0u};
+      const u32 targets[] = {0x82215460u, 0x82219860u, 0x8220DE50u, 0x8220DDD0u, 0x8232D8D8u,
+                             0x82370210u, 0x82336A00u, 0x8233F890u};
       for (u32 addr = 0x82000000u; addr < 0x82880000u; addr += 4u) {
         const u32 v = ReadBe32(base, addr);
         for (u32 t : targets) {
@@ -1280,6 +1306,72 @@ void TraceOnlineState(u8* base) {
         std::memcpy(&f, &bits, 4);
         return f;
       }(), ReadBe32(base, 0x8285510C), base[0x826BC1FC], [&] { const u32 uo = ReadBe32(base, 0x8285510C); if (uo < 0x10000) return 0u; const u32 vt = ReadBe32(base, uo); if (vt < 0x10000) return 0u; return ReadBe32(base, vt + 20); }(), [&] { const u32 uo = ReadBe32(base, 0x8285510C); if (uo < 0x10000) return 0u; const u32 vt = ReadBe32(base, uo); if (vt < 0x10000) return 0u; return ReadBe32(base, vt + 44); }());
+  // Online match sync module globals (dispatcher sub_8233F890): T8 state block at +0,
+  // TA store at +0x24, tick at +0x28; received T9 record at 0x82856664.
+  REXLOG_INFO("ONLINE MX: t8[{}] t9[{}]", HexDump(base, 0x8286B40C, 0x40),
+              HexDump(base, 0x82856664, 0x10));
+  // Diagnostic PDC_ONLINE_SCAN_SCORE=1: once a dart result has been reported, find candidate
+  // score variables (301/501/701) in committed writable memory and log every change they make.
+  if (std::getenv("PDC_ONLINE_SCAN_SCORE") != nullptr) {
+    struct ScoreWatch {
+      int state = 0;
+      std::vector<u32> addrs;
+      std::vector<u32> vals;
+    };
+    static ScoreWatch watch;
+    if (watch.state == 0 && g_match_dart_scored) {
+      u64 committed = 0;
+      for (u64 ga = 0; ga < 0x100000000ull && watch.addrs.size() < 2000;) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(base + ga, &mbi, sizeof(mbi)) == 0) {
+          break;
+        }
+        const u64 rbase = static_cast<u64>(reinterpret_cast<u8*>(mbi.BaseAddress) - base);
+        const u64 rsize = mbi.RegionSize;
+        const u64 rend = rbase + rsize;
+        const bool writable = (mbi.State == MEM_COMMIT) &&
+                              (mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY |
+                                              PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) &&
+                              !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS));
+        if (writable) {
+          committed += rsize;
+          for (u64 a = (rbase + 3) & ~3ull; a + 4 <= rend && watch.addrs.size() < 2000; a += 4) {
+            const u32 v = ReadBe32(base, static_cast<u32>(a));
+            bool hit = (v == 301 || v == 501 || v == 701);
+            const u32 fv = ReadBe32(base, static_cast<u32>(a));
+            float f = 0;
+            std::memcpy(&f, &fv, 4);
+            if (!hit && (f == 301.0f || f == 501.0f || f == 701.0f)) {
+              hit = true;
+            }
+            if (hit) {
+              watch.addrs.push_back(static_cast<u32>(a));
+              watch.vals.push_back(v);
+              REXLOG_INFO("ONLINE SCORE: candidate {:#x} = {:#x} f={}", a, v, f);
+            }
+          }
+        }
+        if (rend <= ga) {
+          break;
+        }
+        ga = rend;
+      }
+      watch.state = 1;
+      REXLOG_INFO("ONLINE SCORE: scan done, {} candidates ({} MB writable)", watch.addrs.size(),
+                  committed >> 20);
+    } else if (watch.state == 1) {
+      for (size_t i = 0; i < watch.addrs.size(); ++i) {
+        const u32 v = ReadBe32(base, watch.addrs[i]);
+        if (v != watch.vals[i]) {
+          float f = 0;
+          std::memcpy(&f, &v, 4);
+          REXLOG_INFO("ONLINE SCORE: CHG {:#x}: {:#x} -> {:#x} f={}", watch.addrs[i],
+                      watch.vals[i], v, f);
+          watch.vals[i] = v;
+        }
+      }
+    }
+  }
 }
 
 REX_HOOK_RAW(__imp__XamInputGetState) {
@@ -1923,4 +2015,115 @@ REX_DETOUR(sub_8262ED90, void, (PPCContext& ctx, u32 a, u32 b, u32 c, u32 d, u32
                 b, c, d, e, static_cast<u32>(ctx.lr));
   }
   original(ctx, a, b, c, d, e, f);
+}
+
+// Online match dart result path: received T9 -> sub_8232D8D8 -> sub_82336A00(&xy, out).
+REX_DETOUR(sub_8232D8D8, u32, (PPCContext& ctx, u32 obj, u32 out)) {
+  const bool trace = ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr;
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (trace) {
+    const u32 vt = obj >= 0x10000 ? ReadBe32(base, obj) : 0;
+    REXLOG_INFO("ONLINE SM: sub_8232D8D8 obj={:#x} out={:#x} lr={:#x} obj20={} obj24={:#x} "
+                "vt={:#x} vt12={:#x} vt16={:#x}",
+                obj, out, static_cast<u32>(ctx.lr), obj >= 0x10000 ? ReadBe32(base, obj + 20) : 0,
+                obj >= 0x10000 ? ReadBe32(base, obj + 24) : 0, vt,
+                vt >= 0x10000 ? ReadBe32(base, vt + 12) : 0, vt >= 0x10000 ? ReadBe32(base, vt + 16) : 0);
+  }
+  u32 ret = original(ctx, obj, out);
+  if (trace) {
+    REXLOG_INFO("ONLINE SM:   ret={:#x} out[{}]", ret,
+                out >= 0x10000 ? HexDump(base, out, 0x30) : std::string());
+  }
+  return ret;
+}
+
+REX_DETOUR(sub_82336A00, void, (PPCContext& ctx, u32 xy, u32 out)) {
+  const bool trace = ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr;
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (trace) {
+    REXLOG_INFO("ONLINE SM: sub_82336A00 xy={:#x}({:#x},{:#x}) out={:#x} lr={:#x}", xy,
+                xy >= 0x10000 ? ReadBe32(base, xy) : 0, xy >= 0x10000 ? ReadBe32(base, xy + 4) : 0,
+                out, static_cast<u32>(ctx.lr));
+  }
+  original(ctx, xy, out);
+  if (trace) {
+    REXLOG_INFO("ONLINE SM:   out[{}]", out >= 0x10000 ? HexDump(base, out, 0x30) : std::string());
+  }
+}
+
+// Online match scoring path: the tick calls sub_8237E6C0(match, result) per dart and then
+// decodes the hit byte at result+36 ((sector << 2) | ring bits) for stats/scoring.
+REX_DETOUR(sub_8237E6C0, void, (PPCContext& ctx, u32 obj, u32 res)) {
+  const bool exp = ExperimentEnabled();
+  const bool trace = exp && std::getenv("PDC_ONLINE_TRACE") != nullptr;
+  if (exp) {
+    g_match_dart_scored = true;
+  }
+  if (trace) {
+    u8* base = REX_RUNTIME()->GetMembase().GetBase();
+    REXLOG_INFO("ONLINE SCORE: sub_8237E6C0 obj={:#x} res={:#x} lr={:#x} hit={:#x} res[{}] obj[{}]",
+                obj, res, static_cast<u32>(ctx.lr), res >= 0x10000 ? base[res + 0x24] : 0,
+                res >= 0x10000 ? HexDump(base, res, 0x30) : std::string(),
+                obj >= 0x10000 ? HexDump(base, obj, 0x60) : std::string());
+  }
+  original(ctx, obj, res);
+}
+
+// Online match per-dart scoring handler (match object vtable[+36], vtable 0x82107324): the
+// tick's sub_8237E6C0 decodes the result and calls this to subtract points, enforce double-in
+// (entry flag at match+160+12*player) and double-out checkout, handle busts and leg wins.
+// PDC_ONLINE_TEST_PLAY=1 overrides the dart's hit byte to a deterministic checkout-aware target
+// so an automated two-window run can finish legs/matches with scripted input.
+REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
+  const bool exp = ExperimentEnabled();
+  const bool trace = exp && std::getenv("PDC_ONLINE_TRACE") != nullptr;
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  u32 player = 0, rem0 = 0, flag0 = 0;
+  const u8 orig_hit = (res >= 0x10000) ? base[res + 36] : 0;
+  if (exp && obj >= 0x10000 && res >= 0x10000 && ReadBe32(base, obj) == 0x82107324u) {
+    player = ReadBe32(base, obj + 24);
+    if (player < 4) {
+      rem0 = ReadBe32(base, obj + 152 + 12 * player);
+      flag0 = base[obj + 160 + 12 * player];
+      if (std::getenv("PDC_ONLINE_TEST_PLAY") != nullptr && rem0 > 0 && rem0 <= 1000) {
+        u32 hit = orig_hit;
+        if (rem0 <= 40 && (rem0 & 1) == 0) {
+          const u32 v = rem0 / 2;  // checkout: double v
+          if (v >= 1 && v <= 20) hit = (v << 2) | 2;
+        } else if (flag0 != 0) {
+          hit = (rem0 > 40) ? ((20u << 2) | 2) : (1u << 2);  // double 20 opens double-in
+        } else if (rem0 & 1) {
+          hit = (1u << 2);  // single 1 -> leave an even number
+        } else if (rem0 > 60) {
+          hit = (20u << 2) | 1;  // treble 20 = 60
+        } else {
+          hit = (20u << 2);  // single 20 = 20
+        }
+        base[res + 36] = static_cast<u8>(hit);
+      }
+    }
+  }
+  if (trace) {
+    REXLOG_INFO("ONLINE DART: obj={:#x} res={:#x} player={} rem={} flag={} hit={:#x}->{:#x}", obj, res,
+                player, rem0, flag0, orig_hit, res >= 0x10000 ? base[res + 36] : 0);
+  }
+  original(ctx, obj, res);
+  if (trace && obj >= 0x10000 && player < 4) {
+    REXLOG_INFO("ONLINE DART:   after rem={} flag={} obj32={} obj44={} obj46={}",
+                ReadBe32(base, obj + 152 + 12 * player), base[obj + 160 + 12 * player],
+                ReadBe32(base, obj + 32), base[obj + 44], base[obj + 46]);
+  }
+}
+
+// Leg-win bookkeeping: called from the match tick when a leg is checked out (byte +46 set).
+// Logs the winner and the per-player leg/set counters (globals 0x82853494..) after the update.
+REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
+  original(ctx, winner);
+  if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE") != nullptr) {
+    u8* base = REX_RUNTIME()->GetMembase().GetBase();
+    REXLOG_INFO("ONLINE LEG: winner={} legs=[{},{}] sets=[{},{}] sets4={} leg#={} target={} end={}",
+                winner, ReadBe32(base, 0x82853494), ReadBe32(base, 0x82853498),
+                ReadBe32(base, 0x828534A4), ReadBe32(base, 0x828534A8), ReadBe32(base, 0x8285348C),
+                ReadBe32(base, 0x828534E0), ReadBe32(base, 0x828534DC), base[0x82853241]);
+  }
 }
