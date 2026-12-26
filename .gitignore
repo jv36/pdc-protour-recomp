@@ -27,6 +27,10 @@ server/__pycache__/
 # Local release artifacts (zips, staged builds, test images)
 /release/
 
+# Python bytecode (tools/pdcmod.py)
+__pycache__/
+*.pyc
+
 # OS/editor noise
 Thumbs.db
 .DS_Store

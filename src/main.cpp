@@ -49,6 +49,38 @@ std::string Trim(std::string s) {
   return s;
 }
 
+// Minimal string-value lookup for a flat key in a mod.json file ("180_song").
+std::string JsonStringValue(const std::string& text, const std::string& key) {
+  const std::string needle = "\"" + key + "\"";
+  size_t pos = text.find(needle);
+  if (pos == std::string::npos) {
+    return {};
+  }
+  pos += needle.size();
+  while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos]))) {
+    ++pos;
+  }
+  if (pos >= text.size() || text[pos] != ':') {
+    return {};
+  }
+  ++pos;
+  while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos]))) {
+    ++pos;
+  }
+  if (pos >= text.size() || text[pos] != '"') {
+    return {};
+  }
+  ++pos;
+  std::string out;
+  while (pos < text.size() && text[pos] != '"') {
+    if (text[pos] == '\\' && pos + 1 < text.size()) {
+      ++pos;
+    }
+    out.push_back(text[pos++]);
+  }
+  return out;
+}
+
 // Mods live in a "mods" folder next to the game data (the install folder, or the repo root when
 // launched with --title.game_root=assets). PDC_MODS_DIR overrides the location.
 //   mods/active.txt  optional load order: one mod folder per line, first line wins.
@@ -160,6 +192,32 @@ class PdcProtourApp : public rex::app::TitleApp {
         REXLOG_INFO("mods: enabled '{}' ({})", it->filename().string(), it->string());
       } else {
         REXLOG_WARN("mods: failed to mount '{}': {}", it->string(), added.error().message);
+      }
+    }
+
+    // Optional mod manifest feature: first active mod with "180_song" supplies the PCM WAV
+    // played on a 180 (PDC_180_SONG environment variable still wins when set).
+    if (std::getenv("PDC_180_SONG") == nullptr) {
+      for (const auto& mod : mods) {
+        std::ifstream in(mod / "mod.json", std::ios::binary);
+        if (!in) {
+          continue;
+        }
+        const std::string text((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+        const std::string rel = JsonStringValue(text, "180_song");
+        if (rel.empty()) {
+          continue;
+        }
+        const std::filesystem::path song = mod / std::filesystem::path(rel);
+        std::error_code song_ec;
+        if (!std::filesystem::is_regular_file(song, song_ec)) {
+          REXLOG_WARN("mods: '{}' declares missing 180_song '{}'", mod.filename().string(), rel);
+          continue;
+        }
+        _putenv_s("PDC_180_SONG", song.string().c_str());
+        REXLOG_INFO("mods: 180 song from '{}' -> {}", mod.filename().string(), song.string());
+        break;
       }
     }
 

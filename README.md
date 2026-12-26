@@ -258,11 +258,14 @@ Remaining messages on a clean boot; none prevent the game from running:
 pdc_protour_manifest.toml   ReXGlue manifest (entrypoint, setjmp/longjmp addresses)
 CMakeLists.txt              build script (rexglue_project + OBJECT hook library)
 CMakePresets.json           stock ReXGlue presets (win-amd64, etc.)
-src/main.cpp                PdcProtourApp: ROV/FSI lighting defaults + cache: drive mount
-src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks + skip-intro hooks
+src/main.cpp                PdcProtourApp: ROV/FSI defaults, cache: mount, mods/ VFS overlay loader
+src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks + skip-intro + experimental 180-song hook
 launcher/                   PDCLauncher WPF app + PDCLauncher.Core (server client, installer, launcher)
 server/                     Python 3 online server (accounts, lobbies, TCP relay, W/L stats) + deploy files
+tools/pdcmod.py             mod creator toolkit (CLI + wizard, pure-Python XCTD/LZX unpacker)
 docs/ONLINE.md              online protocol, launcher/server notes and reverse-engineering log
+docs/MODS.md                mod loader, Asura/XCTD formats and modding feasibility notes
+docs/MODS_TOOLKIT.md        pdcmod CLI reference and mod-making examples
 run.cmd                     launches the Release build with --hid.mnk_mode=true
 assets/                     game files extracted from your own ISO (gitignored, not shipped)
 generated/                  codegen output (gitignored, rebuilt by the build)

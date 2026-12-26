@@ -1,10 +1,12 @@
 # Asset and gameplay mods - research notes (branch `mods`)
 
-**Status: first modding foundation is in place.** The game loads raw, uncompressed Asura
-assets from stacked VFS overlay folders (`mods/`), and the whole asset tree has been unpacked
-and catalogued. Verified on the running game: text edits in the main menu, swapping a
-character model between slots, and replacing the dartboard in an arena. Gameplay/table
-mods (extra roster slots, new venues, custom 180 music) are understood and scoped below.
+**Status: modding foundation + toolkit are in place.** The game loads raw, uncompressed
+Asura assets from stacked VFS overlay folders (`mods/`), the whole asset tree has been
+unpacked and catalogued, and `tools/pdcmod.py` creates and edits mods (CLI + wizard; see
+`docs/MODS_TOOLKIT.md`). Verified on the running game: text edits in the main menu,
+swapping a character model between slots, replacing the dartboard in an arena, and a
+custom 180 song driven by `mod.json`. Gameplay/table mods (extra roster slots, new
+venues) are understood and scoped below.
 
 Everything here was derived from our own copy of the game (`default.xex` + assets). No game
 files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/` are ignored.
@@ -30,7 +32,11 @@ files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/`
   entry. No cache clearing was needed between the tests.
 - `PDC_DUMP_IMAGE=<file>` dumps the loaded 0x82000000-0x828E0000 XEX image (9,306,112 bytes)
   for offline table/string analysis. It is a diagnostic-only hook.
-- Log line on startup: `mods: enabled '<name>' (<path>)`.
+- A mod's `mod.json` can set `"180_song": "audio/180.wav"` (written by
+  `pdcmod song-180`); the loader resolves it relative to the first active mod that declares
+  it and exports `PDC_180_SONG` before guest launch. An existing `PDC_180_SONG` environment
+  variable wins.
+- Log line on startup: `mods: enabled '<name>' (<path>)` (plus `mods: 180 song from ...`).
 
 All runtime overrides stay optional: with no `mods/` folder the game behaves like `main`.
 
@@ -169,14 +175,16 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
    the raw env file changes the in-arena board to the practice/trainer look
    (`.tools/modboard3/g_057,1s.png`; baseline `.tools/modchar/g_059,1s.png`).
 4. **180 song (feature hook)**: `pdc_protour_hooks.cpp` now contains an experimental
-   host-side music player. `PDC_180_SONG=<pcm wav>` loads any 8/16-bit PCM or 32-bit float
-   WAV (resampled to 48 kHz stereo) and mixes it into the title's own audio frames in a
+   host-side music player. `PDC_180_SONG=<pcm wav>` (or `mod.json`'s `"180_song"` via
+   `pdcmod song-180`) loads any 8/16-bit PCM or 32-bit float WAV (resampled to 48 kHz
+   stereo) and mixes it into the title's own audio frames in a
    `__imp__XAudioSubmitRenderDriverFrame` hook; `TrackDartFor180` counts consecutive
    treble-20 darts by the same player in the `sub_82382AD0` scoring detour and starts the
    song on the third one (180). `PDC_180_TEST=1` forces every dart to treble 20 for
-   testing. Verified in a run: `audio submit hook active (forward=true)`,
-   `180 detected (player 0)`, `loaded ... (96000 stereo frames)`, `playing ...`. This
-   bypasses XMA2 entirely for custom music; launcher UI/exposed setting still to do.
+   testing. Verified via both the env var and `mods/demo-toolkit/mod.json`: log shows
+   `mods: 180 song from 'demo-toolkit'` plus `audio submit hook active (forward=true)`,
+   `180 detected (player 0)`, `loaded ...`, `playing ...`. This bypasses XMA2 entirely
+   for custom music; launcher UI/exposed setting still to do.
 
 ## What is feasible for the roadmap
 
@@ -205,6 +213,22 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
   (roster/env tables) is not in the assets tree, so table edits require runtime writes in
   hooks (`WriteBe32` helpers already exist in `pdc_protour_hooks.cpp`) or a mod manifest
   consumed by new hooks.
+
+## Mod creator toolkit
+
+Use `tools/pdcmod.py` to build the folder layout above without hand-editing binaries:
+
+```powershell
+python tools\pdcmod.py new my-mod
+python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
+python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
+python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
+python tools\pdcmod.py song-180 my-mod 180.wav
+```
+
+It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/ASTS/RSCF
+editors, mod zip pack/install and an interactive `wizard`. Full command reference and
+limits: `docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)
 

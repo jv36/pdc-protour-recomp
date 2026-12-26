@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""PDC Pro Tour mod toolkit CLI (see docs/MODS_TOOLKIT.md)."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+# Allow running both as "python tools/pdcmod.py" and from an installed checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pdc_toolkit import asura, project  # noqa: E402
+from pdc_toolkit.project import GameContext, ToolkitError  # noqa: E402
+
+
+def cmd_new(ctx: GameContext, args) -> int:
+    mod_dir = ctx.ensure_mod(args.name)
+    info = ctx.read_manifest(args.name)
+    if args.description is not None:
+        info["description"] = args.description
+    if args.author is not None:
+        info["author"] = args.author
+    ctx.write_manifest(args.name, info)
+    if args.activate:
+        ctx.enable_mod(args.name)
+    print(f"Created mod '{args.name}' at {mod_dir}")
+    if args.activate:
+        print("  enabled (highest priority)")
+    return 0
+
+
+def cmd_mods(ctx: GameContext, args) -> int:
+    mods = ctx.list_mods()
+    active = ctx.read_active()
+    if not mods:
+        print(f"No mods in {ctx.mods_dir}. Create one with: pdcmod new <name>")
+        return 0
+    if active is None:
+        print("All mod folders are active (no active.txt; alphabetical priority):")
+        for m in mods:
+            print(f"  * {m}")
+    else:
+        print(f"Active mods (first wins), from {ctx.active_file()}:")
+        for i, m in enumerate(active, 1):
+            print(f"  {i:2d}. {m}")
+        inactive = [m for m in mods if m not in active]
+        if inactive:
+            print("Inactive mods:")
+            for m in inactive:
+                print(f"      {m}")
+    return 0
+
+
+def cmd_enable(ctx: GameContext, args) -> int:
+    order = ctx.enable_mod(args.name)
+    print("Active order:", " > ".join(order))
+    return 0
+
+
+def cmd_disable(ctx: GameContext, args) -> int:
+    order = ctx.disable_mod(args.name)
+    print("Active order:", " > ".join(order) if order else "(none)")
+    return 0
+
+
+def cmd_info(ctx: GameContext, args) -> int:
+    mod_dir = ctx.mod_path(args.name)
+    if not mod_dir.is_dir():
+        raise ToolkitError(f"mod folder not found: {mod_dir}")
+    info = ctx.read_manifest(args.name)
+    print(f"Mod: {args.name} ({mod_dir})")
+    for key, value in info.items():
+        print(f"  {key}: {value}")
+    files = [p for p in mod_dir.rglob("*") if p.is_file() and p.name != "mod.json"]
+    total = sum(p.stat().st_size for p in files)
+    print(f"  files: {len(files)} ({total / (1024 * 1024):.2f} MiB)")
+    for p in files[:30]:
+        print(f"    {p.relative_to(mod_dir).as_posix()}  ({p.stat().st_size} bytes)")
+    if len(files) > 30:
+        print(f"    ... and {len(files) - 30} more")
+    return 0
+
+
+def cmd_pack(ctx: GameContext, args) -> int:
+    mod_dir = ctx.mod_path(args.name)
+    if not mod_dir.is_dir():
+        raise ToolkitError(f"mod folder not found: {mod_dir}")
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(mod_dir.rglob("*")):
+            if p.is_file():
+                zf.write(p, p.relative_to(mod_dir).as_posix())
+    print(f"Packed '{args.name}' -> {out}")
+    return 0
+
+
+def cmd_install(ctx: GameContext, args) -> int:
+    src = Path(args.zip_path)
+    if not src.is_file():
+        raise ToolkitError(f"zip not found: {src}")
+    name = args.name or src.stem
+    ctx.ensure_mod(name)
+    dest = ctx.mod_path(name)
+    with zipfile.ZipFile(src) as zf:
+        for member in zf.infolist():
+            # Reject path traversal in shared mod archives.
+            target = (dest / member.filename).resolve()
+            if dest.resolve() not in target.parents and target != dest.resolve():
+                raise ToolkitError(f"unsafe path in archive: {member.filename}")
+        zf.extractall(dest)
+    if args.activate:
+        ctx.enable_mod(name)
+    print(f"Installed '{name}' -> {dest}")
+    return 0
+
+
+def cmd_assets(ctx: GameContext, args) -> int:
+    assets = ctx.list_assets(args.prefix or "")
+    for rel in assets:
+        path = ctx.asset_path(rel)
+        size = path.stat().st_size
+        is_x = rel.lower().endswith((".asrbe", ".guibe", ".xbox360"))
+        print(f"{size:>10}  {'XCTD/raw' if is_x else 'file    '}  {rel}")
+    print(f"{len(assets)} asset(s)")
+    return 0
+
+
+def cmd_unpack(ctx: GameContext, args) -> int:
+    size, was_xctd = project.unpack_asset(ctx, args.asset, args.output)
+    print(f"{args.asset} -> {args.output} ({size} bytes, "
+          f"{'XCTD decompressed' if was_xctd else 'raw copy'})")
+    return 0
+
+
+def cmd_characters(ctx: GameContext, args) -> int:
+    print("Playable roster slots (target name for character-swap):")
+    print("  " + " ".join(project.ROSTER_SLOTS))
+    names = set()
+    skip = ("_shirt_", "_skin_", "glasses", "hair", "eyeball", "trophy")
+    for rel in ctx.list_assets("Chars"):
+        if rel.lower().endswith(".asrbe") and not rel.lower().endswith("_walkin.asrbe"):
+            stem = Path(rel).stem
+            if any(word in stem.lower() for word in skip):
+                continue
+            names.add(stem)
+    extras = sorted(n for n in names if n not in project.ROSTER_SLOTS)
+    print("Extra character model assets (usable as source):")
+    print("  " + " ".join(extras))
+    return 0
+
+
+def cmd_arenas(ctx: GameContext, args) -> int:
+    for env in project.ARENA_ENVS:
+        try:
+            rel = ctx.asset_rel(f"Envs/{env}")
+            size = ctx.asset_path(rel).stat().st_size
+            print(f"  {env:20s} {size:>10} bytes  -> Envs/{env}")
+        except ToolkitError:
+            print(f"  {env:20s} (missing)")
+    return 0
+
+
+def cmd_songs(ctx: GameContext, args) -> int:
+    for name, size, kind in project.list_songs(ctx):
+        print(f"{size:>10}  {kind:12s}  {name}")
+    return 0
+
+
+def cmd_text_list(ctx: GameContext, args) -> int:
+    rel = ctx.asset_rel(args.file)
+    htext = asura.HText.from_bytes(ctx.read_asset_raw(rel))
+    filt = (args.filter or "").lower()
+    shown = 0
+    for (eid, text), key in zip(htext.entries, htext.keys):
+        if filt and filt not in key.lower() and filt not in text.lower():
+            continue
+        print(f"{key}\t{text}")
+        shown += 1
+    print(f"{shown} text key(s) in {rel}")
+    return 0
+
+
+def cmd_text_get(ctx: GameContext, args) -> int:
+    rel = ctx.asset_rel(args.file)
+    htext = asura.HText.from_bytes(ctx.read_asset_raw(rel))
+    print(htext.get_text(args.key))
+    return 0
+
+
+def cmd_text_set(ctx: GameContext, args) -> int:
+    old = project.edit_text(ctx, args.mod, args.key, args.value, args.file)
+    print(f"{args.mod}: {args.key}: {old!r} -> {args.value!r} ({args.file})")
+    return 0
+
+
+def cmd_character_swap(ctx: GameContext, args) -> int:
+    files = project.swap_character(ctx, args.mod, args.target, args.source,
+                                   walkin=not args.no_walkin)
+    for f in files:
+        print(f"wrote {ctx.mod_path(args.mod) / f}")
+    return 0
+
+
+def cmd_dartboard_swap(ctx: GameContext, args) -> int:
+    files = project.swap_dartboard(ctx, args.mod, args.env, args.source)
+    for f in files:
+        print(f"wrote {ctx.mod_path(args.mod) / f}")
+    return 0
+
+
+def cmd_arena_swap(ctx: GameContext, args) -> int:
+    files = project.swap_arena(ctx, args.mod, args.target, args.source,
+                               loading_screen=args.loading_screen)
+    for f in files:
+        print(f"wrote {ctx.mod_path(args.mod) / f}")
+    return 0
+
+
+def cmd_fmv_swap(ctx: GameContext, args) -> int:
+    rel = project.swap_fmv(ctx, args.mod, args.name, args.bik)
+    print(f"wrote {ctx.mod_path(args.mod) / rel}")
+    return 0
+
+
+def cmd_song_swap(ctx: GameContext, args) -> int:
+    rel = project.swap_song(ctx, args.mod, args.target, args.source)
+    print(f"replaced {args.target} with {args.source} in {ctx.mod_path(args.mod) / rel}")
+    return 0
+
+
+def cmd_song_import(ctx: GameContext, args) -> int:
+    rel = project.import_song(ctx, args.mod, args.target, args.wav)
+    print(f"imported {args.wav} -> {args.target} in {ctx.mod_path(args.mod) / rel}")
+    return 0
+
+
+def cmd_song_180(ctx: GameContext, args) -> int:
+    rel, full = project.set_180_song(ctx, args.mod, args.wav)
+    print(f"180 song set in mod '{args.mod}': {rel} ({full})")
+    print("The title reads mod.json '180_song' automatically on launch.")
+    return 0
+
+
+def _ask(prompt: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    try:
+        value = input(f"{prompt}{suffix}: ").strip()
+    except EOFError:
+        return default
+    return value or default
+
+
+def cmd_wizard(ctx: GameContext, args) -> int:
+    print("PDC Pro Tour mod creator wizard (Ctrl+C to stop)")
+    name = _ask("Mod folder name", args.name or "my-mod")
+    ctx.ensure_mod(name)
+    info = ctx.read_manifest(name)
+    info["description"] = _ask("Description", info.get("description", "")) or info.get("description", "")
+    info["author"] = _ask("Author", info.get("author", "")) or info.get("author", "")
+    ctx.write_manifest(name, info)
+    ctx.enable_mod(name)
+    print(f"Mod '{name}' ready in {ctx.mod_path(name)}\n")
+    while True:
+        print("What do you want to add?")
+        print("  1) Change a menu / text string")
+        print("  2) Swap a character model")
+        print("  3) Swap an arena dartboard texture")
+        print("  4) Replace an arena level")
+        print("  5) Replace an FMV video")
+        print("  6) Replace a walkout/streaming song with another existing XMA2 stream")
+        print("  7) Set a custom 180 song (PCM WAV)")
+        print("  0) Finish")
+        choice = _ask("Choice", "0")
+        if choice == "0":
+            break
+        if choice == "1":
+            file_rel = _ask("Text file", "Text/Menu/Menu_En.asrBE")
+            key = _ask("Text key (e.g. S_EXHIBITION)")
+            if not key:
+                continue
+            default = ""
+            try:
+                ht = asura.HText.from_bytes(ctx.read_asset_raw(file_rel))
+                default = ht.get_text(key)
+            except Exception:
+                pass
+            value = _ask(f"New value for {key} (current: {default!r})")
+            if value:
+                project.edit_text(ctx, name, key, value, file_rel)
+                print("  saved")
+        elif choice == "2":
+            print("  roster:", " ".join(project.ROSTER_SLOTS))
+            target = _ask("Playable slot to replace (e.g. Taylor)")
+            source = _ask("Source model asset (e.g. A_Jenkins, C_LLoyd)")
+            if target and source:
+                for f in project.swap_character(ctx, name, target, source):
+                    print("  wrote", f)
+        elif choice == "3":
+            env = _ask("Arena env (1-8 or env_03)", "env_03")
+            source = _ask("Board source (trainer or env_01..env_08)", "trainer")
+            for f in project.swap_dartboard(ctx, name, env, source):
+                print("  wrote", f)
+        elif choice == "4":
+            target = _ask("Arena slot to replace (1-8 or env_03)", "env_03")
+            source = _ask("Source arena env (1-8 or env_01)", "env_01")
+            ls = _ask("Also copy loading screen? (y/n)", "y").lower().startswith("y")
+            for f in project.swap_arena(ctx, name, target, source, loading_screen=ls):
+                print("  wrote", f)
+        elif choice == "5":
+            fmv = _ask("FMV name (e.g. OG_logo, PDC_logo, Redoubt)", "OG_logo")
+            path = _ask("Path to .bik file")
+            if path and fmv:
+                rel = project.swap_fmv(ctx, name, fmv, path)
+                print("  wrote", rel)
+        elif choice == "6":
+            target = _ask("Target stream (e.g. Walkin_Custom01_140bpm.wav)")
+            source = _ask("Source existing stream (e.g. Walkin_PhilTaylor_100bpm.wav)")
+            if target and source:
+                rel = project.swap_song(ctx, name, target, source)
+                print("  wrote", rel)
+        elif choice == "7":
+            path = _ask("Path to PCM WAV file")
+            if path:
+                rel, _ = project.set_180_song(ctx, name, path)
+                print("  saved", rel)
+        else:
+            print("  unknown choice")
+    print(f"Done. Mod '{name}' is active; launch the game to test it.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pdcmod",
+        description="PDC Pro Tour mod creator toolkit (works directly on a game folder's mods/ tree).")
+    parser.add_argument("--game", metavar="DIR",
+                        help="game folder containing assets/ (default: auto-detect from cwd or PDC_GAME_DIR)")
+    parser.add_argument("--mods-dir", metavar="DIR",
+                        help="mods folder (default: <game>/mods or PDC_MODS_DIR)")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="do not cache decompressed assets in mods/.cache")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("new", help="create a new mod folder")
+    p.add_argument("name")
+    p.add_argument("--description")
+    p.add_argument("--author")
+    p.add_argument("--no-activate", dest="activate", action="store_false", default=True)
+    p.set_defaults(func=cmd_new)
+
+    p = sub.add_parser("wizard", help="interactive mod creator wizard")
+    p.add_argument("--name", default="my-mod")
+    p.set_defaults(func=cmd_wizard)
+
+    p = sub.add_parser("mods", help="list mods and load order")
+    p.set_defaults(func=cmd_mods)
+    p = sub.add_parser("enable", help="make a mod active (highest priority)")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_enable)
+    p = sub.add_parser("disable", help="disable a mod")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_disable)
+    p = sub.add_parser("info", help="show a mod's manifest and files")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_info)
+    p = sub.add_parser("pack", help="zip a mod folder for sharing")
+    p.add_argument("name")
+    p.add_argument("output")
+    p.set_defaults(func=cmd_pack)
+    p = sub.add_parser("install", help="install a .zip mod into the mods folder")
+    p.add_argument("zip_path")
+    p.add_argument("--name", help="override mod folder name (default: zip filename)")
+    p.add_argument("--no-activate", dest="activate", action="store_false", default=True)
+    p.set_defaults(func=cmd_install)
+
+    p = sub.add_parser("assets", help="list game assets")
+    p.add_argument("prefix", nargs="?", default="")
+    p.set_defaults(func=cmd_assets)
+    p = sub.add_parser("unpack", help="decompress an XCTD asset (or copy a raw asset) to a file")
+    p.add_argument("asset")
+    p.add_argument("output")
+    p.set_defaults(func=cmd_unpack)
+    p = sub.add_parser("characters", help="list roster slots and available model assets")
+    p.set_defaults(func=cmd_characters)
+    p = sub.add_parser("arenas", help="list env arenas")
+    p.set_defaults(func=cmd_arenas)
+    p = sub.add_parser("songs", help="list StreamingSounds.asrBE streams")
+    p.set_defaults(func=cmd_songs)
+
+    p = sub.add_parser("text-list", help="list localized text keys/values")
+    p.add_argument("file", nargs="?", default="Text/Menu/Menu_En.asrBE")
+    p.add_argument("--filter", "-f", help="substring filter on key or value")
+    p.set_defaults(func=cmd_text_list)
+    p = sub.add_parser("text-get", help="print one localized text value")
+    p.add_argument("key")
+    p.add_argument("--file", default="Text/Menu/Menu_En.asrBE")
+    p.set_defaults(func=cmd_text_get)
+    p = sub.add_parser("text-set", help="set one localized text value in a mod")
+    p.add_argument("mod")
+    p.add_argument("key")
+    p.add_argument("value")
+    p.add_argument("--file", default="Text/Menu/Menu_En.asrBE")
+    p.set_defaults(func=cmd_text_set)
+
+    p = sub.add_parser("character-swap", help="make a character slot use another character's model")
+    p.add_argument("mod")
+    p.add_argument("target", help="roster slot to replace (e.g. Taylor)")
+    p.add_argument("source", help="character asset to borrow (e.g. C_LLoyd, A_Jenkins)")
+    p.add_argument("--no-walkin", action="store_true")
+    p.set_defaults(func=cmd_character_swap)
+
+    p = sub.add_parser("dartboard-swap", help="replace an arena's dartboard textures")
+    p.add_argument("mod")
+    p.add_argument("env", help="arena env (env_03, 3, Envs/env_03.xbox360)")
+    p.add_argument("--source", default="trainer", help="'trainer' or another env (e.g. env_01)")
+    p.set_defaults(func=cmd_dartboard_swap)
+
+    p = sub.add_parser("arena-swap", help="replace an arena env with another env's level")
+    p.add_argument("mod")
+    p.add_argument("target", help="env slot to replace (env_03)")
+    p.add_argument("source", help="source env (env_01)")
+    p.add_argument("--loading-screen", action="store_true", help="copy matching loadenvN.guiBE too")
+    p.set_defaults(func=cmd_arena_swap)
+
+    p = sub.add_parser("fmv-swap", help="replace a Bink FMV")
+    p.add_argument("mod")
+    p.add_argument("name", help="FMV name without .bik (e.g. OG_logo, PDC_logo, Redoubt)")
+    p.add_argument("bik")
+    p.set_defaults(func=cmd_fmv_swap)
+
+    p = sub.add_parser("song-swap", help="copy payload of an existing stream into another stream")
+    p.add_argument("mod")
+    p.add_argument("target", help="stream to replace (name or .wav filename)")
+    p.add_argument("source", help="existing stream to copy audio from")
+    p.set_defaults(func=cmd_song_swap)
+    p = sub.add_parser("song-import", help="replace a stream with an external XMA2 WAV")
+    p.add_argument("mod")
+    p.add_argument("target")
+    p.add_argument("wav")
+    p.set_defaults(func=cmd_song_import)
+    p = sub.add_parser("song-180", help="set a custom PCM WAV to play on a 180")
+    p.add_argument("mod")
+    p.add_argument("wav")
+    p.set_defaults(func=cmd_song_180)
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        ctx = GameContext(args.game, args.mods_dir, cache=not args.no_cache)
+        return args.func(ctx, args)
+    except (ToolkitError, asura.AsuraError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
