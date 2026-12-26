@@ -1,9 +1,9 @@
 # Online / Xbox LIVE — research notes (branch `online`)
 
 **Status: two instances on one PC find each other, join the same session, reach the online
-*Match Settings* lobby, start the match and actually play a real 1v1 leg online** (scores
-decrement on both screens; rules like double-in/double-out are enforced by the title). `main`
-is untouched and remains the known-good offline build.
+*Match Settings* lobby, play a full 1v1 match (legs → sets → Final Score → stats upload →
+session end) and return to the lobby for a rematch loop.** `main` is untouched and remains the
+known-good offline build.
 
 ## Two-window lobby (latest)
 
@@ -110,9 +110,10 @@ Running `.tools/two_instances.ps1` longer shows the full online match boot:
     `+0` remaining score, `+4` total scored, `+8` double-in-still-required flag
     (copied from `+208` by `sub_82382A88`); `+24` = current player index; `+32` = last/winner
     player; `+44` = bust flag; `+46` = leg-won (checkout) flag; `+64..` / `+120..` state.
-  - The join snapshot `T0` (88 B) carries the settings: `+30` u16 start score
-    (`0x012D/0x01F5/0x02BD`), `+34` u16 double-in flag (0 on the 301 runs, 1 on the
-    501/701 runs), `+38` u16 / `+42` u16 = other lobby options.
+  - The join snapshot `T0` (88 B) carries the settings: `+30` u16 game type/start score
+    (`0x012D/0x01F5/0x02BD` = 301/501/701), `+34` u16 double-in flag, `+38` u16 sets,
+    `+42` u16 legs (confirmed against the Match Settings lobby screen: e.g. two28 showed
+    `Game Type: 701, Double In: Yes, Sets: 3, Legs: 3` with T0 `02BD 0001 0003 0003`).
   - **Dart result handler** = vtable`[+36]` = **`sub_82382AD0(obj, result)`**, called from
     the tick's `sub_8237E6C0` path. It decodes the hit byte at `result+36`
     (`(sector << 2) | ring`, bit1 = double, bit0 = treble):
@@ -135,16 +136,32 @@ Running `.tools/two_instances.ps1` longer shows the full online match boot:
     sync between host and guest logs through the legs. When the leg count reached the match
     setting (3 legs of a 5-leg set in `two27`), both sides logged
     `legs=[0,0] sets=[1,0]` — legs reset, set awarded, next set started, still in sync.
-  - **Match end (`two26`)**: `winner=0 legs=[3,0] sets=[1,0] end=1` on both host and guest
-    (0x82853241 match-over flag set; the title then wrote achievements 4 and 26 via XGI
-    `XUserWriteAchievements` 0xB0008). Right after that both processes hit the CRT abort
-    dialog: post-match the title calls XGI `0xB0025` **XSessionWriteStats** with a 24-byte
-    8-byte-aligned struct (`obj_ptr, pad, xuid, num_views, views_ptr`) and `buffer_length=24`,
-    while the stock SDK handler asserts `buffer_length == 20` (packed(4) layout) and aborts.
-    Fixed by accepting XGI `0xB0025`/`0xB0026` (**XSessionWriteStats/XSessionFlushStats**)
-    in the `XMsgStartIORequest[Ex]` hooks (log args, complete the overlapped with success,
+  - **Match end + rematch loop verified (`two28`)**: with `host0fast` (1 set of best-of-3
+    legs) the host took 2 legs; both sides logged
+    `winner=0 legs=[2,0] sets=[1,0] leg#=1 target=1 end=1`, the HUD showed Host
+    `Sets 1 / Legs 2 / Score 0`, and a **Final Score** screen (`Host 2 - 0 Guest`,
+    Statistics / Continue) appeared on both screens. ~36 s later both sides:
+    `set state 15` → `XSessionWriteStats 0xB0025` (24-byte struct: obj/xuid/views, handled)
+    → `XUserReadStats 0xB0021` → XStorage `GameCompletion.dat` upload (`0x58035`/`0x58004`/
+    `0x5000B`) → **`XSessionEnd 0xB0015`** → `set state 16→17→2` = **Match Settings lobby**
+    with a fresh 60 s countdown; when it expired the title did `state 10→12→13→
+    XSessionStart 0xB0014→14` and a second match started normally (`two28` second match
+    darts scored again). The earlier `two26` abort right after `0xB0025` was a stock SDK
+    assert (`buffer_length == 20` vs the title's 24-byte 8-byte-aligned struct); fixed by
+    accepting `0xB0025`/`0xB0026` (**XSessionWriteStats/XSessionFlushStats**) in the
+    `XMsgStartIORequest[Ex]` hooks (log args, complete the overlapped with success,
     return `X_E_SUCCESS`).
-  - **Test-only hit override**: `PDC_ONLINE_TEST_PLAY=<mode>` rewrites the dart's hit byte
+  - **Natural scoring verified (no test override)**: `two20` (301, no double-in) — scripted
+    throws land in single 20 (`hit=0x50`) and both screens' HUD drops 20 per dart
+    (`301→281→261→241→221→201`). `two29` (701 double-in) — single-20 darts are correctly
+    ignored while the double-in flag is set (score stays 701). `two30` — nudging the aim
+    cursor before throwing (hold Down/S/Left/A) moved the real hits to outer bull `0x64`
+    (25 pts, 608→583), single 5 `0x14` (5 pts, 523→518), single 12 `0x30` (12), treble 3
+    `0x0D` (9), double 12 `0x32` (24 pts, 518→494), inner bull `0x66` (50) and misses `0x00`;
+    the screenshots show the dart in the bull / on the double ring and host & guest logs
+    match line for line. So scoring always equals the actual board hit — the `-60` seen
+    during `two21`/`two23` etc. came only from `PDC_ONLINE_TEST_PLAY` rewriting the hit byte.
+  - Test-only hit override: `PDC_ONLINE_TEST_PLAY=<mode>` rewrites the dart's hit byte
     before `sub_82382AD0` (checkout-aware strategy; `host0` makes player 1 score 0 so the
     host wins every leg; `host0fast` also forces 1 set of best-of-3 legs). This makes the
     HUD score jump by the simulated target (e.g. a dart that visibly lands in single 20 can
