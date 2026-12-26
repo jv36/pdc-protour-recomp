@@ -286,10 +286,12 @@ Components added:
   `out\build\win-amd64\Release\pdc_protour.exe --title.game_root=<testassets.iso>` to the
   title screen (`Press A to Start`), and via `GameLauncher.LaunchOffline(..., isoPath)` from
   the launcher Core.
-  - `GameData.Validate(path)` accepts either an `.iso` (validates the
-    `MICROSOFT*XBOX*MEDIA` GDFX magic, parses the root directory table for `default.xex`,
-    checks the `XEX2` header and warns if the XEX size differs from the EU 7,417,856 bytes) or
-    an extracted folder (accepts `<dir>` or `<dir>\assets`, checks `default.xex` / `XEX2`).
+  - `GameData.Validate(path)` accepts either a disc image (`.iso`/`.xiso`/etc. — content is
+    checked, not the extension: `MICROSOFT*XBOX*MEDIA` GDFX magic, root directory table for
+    `default.xex`, `XEX2` header; warns if the XEX size differs from the EU 7,417,856 bytes)
+    or an extracted folder (accepts `<dir>` or `<dir>\assets`, checks `default.xex` / `XEX2`).
+    Trimmed/"optimized" XISOs made with `extract-xiso -r` or `extract-xiso -c` (~1.47 GB
+    instead of the ~7 GB padded disc image) are the same GDFX format and work directly.
   - First run with no game data shows a **Game files** card: *Choose ISO…* / *Choose
     extracted folder…*. The chosen path is stored in `%APPDATA%\PDCProTour\launcher.json` as
     `GameDataDir`; nothing is copied (ISO stays where it is), so launcher/game updates never

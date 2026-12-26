@@ -170,7 +170,8 @@ public partial class MainWindow : Window
         var dlg = new OpenFileDialog
         {
             Title = "Select your PDC World Championship Darts: Pro Tour Xbox 360 image",
-            Filter = "Xbox 360 disc image (*.iso)|*.iso|All files (*.*)|*.*",
+            // Content is validated (GDFX magic + default.xex), so trimmed/optimized .xiso images work too.
+            Filter = "Xbox 360 disc image (*.iso;*.xiso;*.img)|*.iso;*.xiso;*.img|All files (*.*)|*.*",
         };
         if (dlg.ShowDialog(this) == true) AcceptGameData(dlg.FileName);
     }
