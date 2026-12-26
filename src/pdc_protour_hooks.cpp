@@ -1017,15 +1017,17 @@ u32 HandleXLiveBase(u32 message, u32 buffer_ptr, u32 buffer_length, u8* base,
   extended_error = 0;
   overlapped_length = 0;
   char dump[3 * 16 + 1] = {};
-  if (buffer_ptr >= 0x1000) {
+  if (buffer_ptr >= 0x1000 && message != 0x0005800E) {
     size_t pos = 0;
     for (u32 off = 0; off < 64 && pos + 4 < sizeof(dump); off += 4) {
       pos += static_cast<size_t>(std::snprintf(dump + pos, sizeof(dump) - pos, "%08X ",
                                                ReadBe32(base, buffer_ptr + off)));
     }
   }
-  REXLOG_INFO("ONLINE: XLIVEBASE msg=0x{:08X} ptr=0x{:08X} len=0x{:X} data=[{}]", message,
-              buffer_ptr, buffer_length, dump);
+  if (message != 0x0005800E) {
+    REXLOG_INFO("ONLINE: XLIVEBASE msg=0x{:08X} ptr=0x{:08X} len=0x{:X} data=[{}]", message,
+                buffer_ptr, buffer_length, dump);
+  }
 
   switch (message) {
     case 0x00058004:  // XLiveBaseGetLogonId
@@ -1297,7 +1299,9 @@ REX_HOOK_RAW(__imp__XMsgInProcessCall) {
   const u32 arg1 = ctx.r5.u32;
   const u32 arg2 = ctx.r6.u32;
   if (ExperimentEnabled() && app == kXLiveBaseAppId) {
-    REXLOG_INFO("ONLINE: XMsgInProcessCall msg=0x{:08X} caller lr={:#x}", message, ctx.lr);
+    if (message != 0x0005800E) {
+      REXLOG_INFO("ONLINE: XMsgInProcessCall msg=0x{:08X} caller lr={:#x}", message, ctx.lr);
+    }
     u32 extended_error = 0;
     u32 overlapped_length = 0;
     ctx.r3.u64 = HandleXLiveBase(message, arg1, arg2, base, extended_error, overlapped_length);
@@ -1554,10 +1558,16 @@ REX_DETOUR(sub_8220E218, void, (PPCContext& ctx, u32 a, u32 b, u32 c)) {
 // XOnline operation completion callback (dispatches to the object listener, e.g. event 0xE8).
 REX_DETOUR(sub_8220F618, void, (PPCContext& ctx, u32 a, u32 b, u32 c, u32 d, u32 e)) {
   if (ExperimentEnabled() && std::getenv("PDC_ONLINE_TRACE")) {
-    REXLOG_INFO("ONLINE SM: sub_8220F618 r3={:#x} r4={:#x} r5={:#x} r6={:#x} r7={:#x} lr={:#x}", a,
-                b, c, d, e, static_cast<u32>(ctx.lr));
     u8* base = REX_RUNTIME()->GetMembase().GetBase();
-    REXLOG_INFO("ONLINE SM:   obj [{}]", a >= 0x10000 ? HexDump(base, a, 0x40) : std::string());
+    REXLOG_INFO("ONLINE SM: sub_8220F618 r3={:#x} r4={:#x} r5={:#x} r6={:#x} r7={:#x} lr={:#x} +84={:#x}",
+                a, b, c, d, e, static_cast<u32>(ctx.lr), a >= 0x10000 ? ReadBe32(base, a + 84) : 0);
+    if (a >= 0x10000 && b != 8) {
+      REXLOG_INFO("ONLINE SM:   obj [{}]", HexDump(base, a, 0x60));
+      const u32 lis = ReadBe32(base, a + 84);
+      if (lis >= 0x10000) {
+        REXLOG_INFO("ONLINE SM:   listener [{}]", HexDump(base, lis, 0x40));
+      }
+    }
   }
   original(ctx, a, b, c, d, e);
 }

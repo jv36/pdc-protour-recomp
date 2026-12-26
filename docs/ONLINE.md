@@ -52,6 +52,49 @@ instances side by side (`.tools/two_instances.ps1`):
 start the match (`0xB001A` arbitration, `0xB0014` start, ...); make both windows agree on
 session start; then follow the gameplay traffic (still over the same TCP stream?).
 
+## Two-window match (gameplay reached)
+
+Running `.tools/two_instances.ps1` longer shows the full online match boot:
+
+- After the 60 s lobby countdown both instances leave the lobby themselves:
+  `state 10` → `state 12` (`g44=4`) → `state 13` (`g44=5`) → **XSessionStart `0xB0014`**
+  (join step 6) → `state 14` (`g44=6`); both load the venue and play the arena walk-on
+  in sync (301 / 501 / 701 and the venue are picked by the lobby/session settings).
+- During the match the peers keep talking over the same TCP connection (the host's
+  accepted socket) with these frames observed (`{u16 type, u16 size, u32 checksum}` +
+  payload):
+  - `0x0000` 88 B — session/game settings snapshot (sent on join and at match start)
+  - `0x0001` 44 B / `0x0003` 64 B — player/session info exchanges (during join + start)
+  - `0x0006` 4 B — ~5 s keepalive/ping
+  - `0x0008` 36 B — high-rate state sync (30 Hz when aiming): `2×f32` position + 7 ints
+    (own/opponent state flags, dart index 1..3, turn counter, ...)
+  - `0x0009` 16 B — **dart thrown**: `2×f32` release point, `f32` power, `u32` packed
+  - `0x000A` 4 B — event/state code (`1..6`, `0x7FFFFFFD`, `0x7FFFFFFE`)
+  - `0x000E` 0 B, `0xF000` 236 B (player descriptor, also used on join), `0xF001..F003`
+    acks / heartbeat (`0xF003` every ~2.6 s)
+- Both windows show the dartboard with the `Host / Guest` HUD and alternate turns in sync.
+  Without input a turn auto-throws after the on-screen `Timeout` (darts land, state
+  advances on both sides).
+- Throwing controls (from `assets/Text/Menu/Menu_En.asrBE`): *"Aim with either stick then
+  hold one of the bumpers to lock that target. Pull a stick back then flick forwards and
+  release the bumper to let go of the dart. Throw power is determined by how far you pull
+  the stick back, horizontal accuracy is determined by how straight you flick it
+  forwards."* In `--hid.mnk_mode=true` that is `1`/`3` = bumpers, `S`/`W` (left stick) or
+  `Down`/`Up` (right stick) for pull-back/flick, `W A S D`/arrows to aim.
+- **Where the sync lives** (found while tracing the incoming `T9`): the peer connection
+  object (`vtable 0x820EDFD0`, listener at `[obj+84]`) trampolines message events through
+  `sub_8220E2D0` → listener `[+16]` (`sub_82214E48`) → global handler pointer at
+  `0x826BC1E4` → `sub_8233FBA8` → **`sub_8233F890(event, size, data)`**, the online match
+  message dispatcher (events 8..14):
+  - `8` (T8, 36 B): copies the 36-byte state block to `0x8286B40C` (9 u32s + tick at +40)
+  - `9` (T9, 16 B): copies the dart record to `0x82856664` (4 u32s), reads byte +14
+  - `10` (TA, 4 B): stores the u32 at global `+36`
+  - `11` (TB, 0 B), `12` (TC, 4 B), `13` (TD, 4 B → calls `sub_8233FC40`), `14` (TE, 0 B)
+  The online match state machine helpers around `0x8232Dxxx`/`0x8233Fxxx` compare local and
+  remote counters (e.g. `sub_8233FBC0`). The HUD score did **not** change in the test runs
+  even after darts clearly landed on the board (and after timeout auto-throws), so the
+  score display / leg accounting is the next thing to understand in this module.
+
 ## Earlier progress (single instance, with `PDC_ONLINE_EXPERIMENT=1`)
 
 The gated hooks now take the title through its whole LIVE connection sequence and into the
