@@ -243,10 +243,6 @@ class Server:
         self.used_ports.discard(lobby.port)
         if lobby.server:
             lobby.server.close()
-            try:
-                await lobby.server.wait_closed()
-            except Exception:
-                pass
         for w in lobby.writers():
             try:
                 w.close()
@@ -254,6 +250,11 @@ class Server:
                 pass
         lobby.host = None
         lobby.guest = None
+        if lobby.server:
+            try:
+                await asyncio.wait_for(lobby.server.wait_closed(), 1.0)
+            except Exception:
+                pass
         print(f"[lobby {lobby.id}] closed (port {lobby.port})", flush=True)
 
     # ----- relay ----------------------------------------------------------
