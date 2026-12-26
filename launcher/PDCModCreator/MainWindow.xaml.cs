@@ -77,7 +77,7 @@ public partial class MainWindow : Window
     private string? _currentMod;
     private string? _selectedFmvFile;
     private string? _selectedXmaFile;
-    private string? _selected180File;
+    private string? _selectedBreakSongFile;
     private string? _loadedTextFile;
     private List<TextItem> _allText = new();
     private List<SongItem> _allSongs = new();
@@ -288,7 +288,7 @@ public partial class MainWindow : Window
         {
             CreatorTab.Text => 668,
             CreatorTab.Graphics => 615,
-            CreatorTab.Audio => 590,
+            CreatorTab.Audio => 612,
             _ => 600,
         };
     }
@@ -344,17 +344,17 @@ public partial class MainWindow : Window
     {
         if (CurrentModText == null) return;
         CurrentModText.Text = string.IsNullOrWhiteSpace(_currentMod) ? "No mod selected" : $"Editing: {_currentMod}";
-        if (Current180Text != null)
+        if (CurrentBreakSongText != null)
         {
             if (string.IsNullOrWhiteSpace(_currentMod))
-                Current180Text.Text = "Current mod: none selected";
+                CurrentBreakSongText.Text = "Current mod: none selected";
             else
             {
                 var entry = (ModsList.ItemsSource as IEnumerable<ModEntry>)?.FirstOrDefault(m =>
                     string.Equals(m.Name, _currentMod, StringComparison.OrdinalIgnoreCase));
-                Current180Text.Text = entry?.Has180Song == true
-                    ? $"Current mod '{_currentMod}': 180 song set"
-                    : $"Current mod '{_currentMod}': no 180 song yet";
+                CurrentBreakSongText.Text = entry?.HasSetBreakSong == true
+                    ? $"Current mod '{_currentMod}': between-sets song set"
+                    : $"Current mod '{_currentMod}': no between-sets song yet";
             }
         }
     }
@@ -657,33 +657,34 @@ public partial class MainWindow : Window
         ShowToolResult(result, result is { Ok: true } ? $"Imported XMA2 WAV into {Path.GetFileName(target.Name)}." : "");
     }
 
-    private void Choose180Button_Click(object sender, RoutedEventArgs e)
+    private void ChooseBreakSongButton_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
         {
-            Title = "Choose 180 song (PCM or float WAV)",
+            Title = "Choose between-sets song (PCM or float WAV)",
             Filter = "WAV audio (*.wav)|*.wav|All files (*.*)|*.*",
         };
         if (dlg.ShowDialog(this) != true) return;
-        _selected180File = dlg.FileName;
-        Choose180Button.Content = Path.GetFileName(dlg.FileName);
-        Choose180Button.ToolTip = dlg.FileName;
+        _selectedBreakSongFile = dlg.FileName;
+        ChooseBreakSongButton.Content = Path.GetFileName(dlg.FileName);
+        ChooseBreakSongButton.ToolTip = dlg.FileName;
     }
 
-    private async void Set180Button_Click(object sender, RoutedEventArgs e)
+    private async void SetBreakSongButton_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
-        if (string.IsNullOrWhiteSpace(_selected180File) || !File.Exists(_selected180File))
+        if (string.IsNullOrWhiteSpace(_selectedBreakSongFile) || !File.Exists(_selectedBreakSongFile))
         {
             SetStatus("Choose a PCM WAV file first.");
             return;
         }
         var mod = _currentMod;
-        var result = await RunToolAsync($"Setting 180 song in '{mod}'...", "song-180", mod, _selected180File);
+        var result = await RunToolAsync($"Setting between-sets song in '{mod}'...",
+            "song-setbreak", mod, _selectedBreakSongFile);
         if (result is { Ok: true })
         {
             RefreshMods(mod);
-            ShowToolResult(result, $"180 song set in '{mod}'.");
+            ShowToolResult(result, $"Between-sets song set in '{mod}'.");
         }
         else ShowToolResult(result, "");
     }

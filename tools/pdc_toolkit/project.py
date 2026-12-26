@@ -444,7 +444,7 @@ def import_song(ctx: GameContext, mod: str, target: str, wav_path: str) -> str:
     if tag != 0x0166:
         raise ToolkitError(
             f"stream WAV format tag is 0x{tag:04x}; the title expects XMA2 (0x0166) here. "
-            "Use a PCM WAV with the 180-song feature or an XMA2-encoded WAV.")
+            "Use a PCM WAV with the between-sets song feature or an XMA2-encoded WAV.")
     rel = "Sounds/StreamingSounds.asrBE"
     bank = asura.AstsBank(ctx.read_mod_or_asset_raw(mod, rel))
     if bank.find(target) is None:
@@ -454,7 +454,7 @@ def import_song(ctx: GameContext, mod: str, target: str, wav_path: str) -> str:
     return rel
 
 
-def set_180_song(ctx: GameContext, mod: str, wav_path: str) -> tuple[str, str]:
+def set_set_break_song(ctx: GameContext, mod: str, wav_path: str) -> tuple[str, str]:
     src = Path(wav_path)
     if not src.is_file():
         raise ToolkitError(f"WAV file not found: {wav_path}")
@@ -463,10 +463,12 @@ def set_180_song(ctx: GameContext, mod: str, wav_path: str) -> tuple[str, str]:
         raise ToolkitError("not a RIFF/WAVE file")
     tag = struct.unpack_from("<H", payload, 20)[0]
     if tag not in (1, 3):
-        raise ToolkitError(f"180 song must be PCM (tag 1) or float WAV (tag 3), got 0x{tag:04x}")
-    rel = "audio/180.wav"
+        raise ToolkitError(
+            f"between-sets song must be PCM (tag 1) or float WAV (tag 3), got 0x{tag:04x}")
+    rel = "audio/setbreak.wav"
     ctx.write_mod_asset(mod, rel, payload)
     info = ctx.read_manifest(mod)
-    info["180_song"] = rel
+    info.pop("180_song", None)  # migrate old manifests to the new key
+    info["set_break_song"] = rel
     ctx.write_manifest(mod, info)
     return rel, str((ctx.mod_path(mod) / rel).resolve())

@@ -49,7 +49,7 @@ std::string Trim(std::string s) {
   return s;
 }
 
-// Minimal string-value lookup for a flat key in a mod.json file ("180_song").
+// Minimal string-value lookup for a flat key in a mod.json file ("set_break_song").
 std::string JsonStringValue(const std::string& text, const std::string& key) {
   const std::string needle = "\"" + key + "\"";
   size_t pos = text.find(needle);
@@ -195,9 +195,11 @@ class PdcProtourApp : public rex::app::TitleApp {
       }
     }
 
-    // Optional mod manifest feature: first active mod with "180_song" supplies the PCM WAV
-    // played on a 180 (PDC_180_SONG environment variable still wins when set).
-    if (std::getenv("PDC_180_SONG") == nullptr) {
+    // Optional mod manifest feature: first active mod with "set_break_song" supplies the PCM WAV
+    // played between sets (PDC_SET_BREAK_SONG / legacy PDC_180_SONG env vars still win when set).
+    // Older mods using the former "180_song" manifest key are still accepted.
+    if (std::getenv("PDC_SET_BREAK_SONG") == nullptr &&
+        std::getenv("PDC_180_SONG") == nullptr) {
       for (const auto& mod : mods) {
         std::ifstream in(mod / "mod.json", std::ios::binary);
         if (!in) {
@@ -205,18 +207,29 @@ class PdcProtourApp : public rex::app::TitleApp {
         }
         const std::string text((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
-        const std::string rel = JsonStringValue(text, "180_song");
+        std::string rel = JsonStringValue(text, "set_break_song");
+        bool legacy_key = false;
+        if (rel.empty()) {
+          rel = JsonStringValue(text, "180_song");
+          legacy_key = !rel.empty();
+        }
         if (rel.empty()) {
           continue;
         }
         const std::filesystem::path song = mod / std::filesystem::path(rel);
         std::error_code song_ec;
         if (!std::filesystem::is_regular_file(song, song_ec)) {
-          REXLOG_WARN("mods: '{}' declares missing 180_song '{}'", mod.filename().string(), rel);
+          REXLOG_WARN("mods: '{}' declares missing set_break_song '{}'", mod.filename().string(), rel);
           continue;
         }
-        _putenv_s("PDC_180_SONG", song.string().c_str());
-        REXLOG_INFO("mods: 180 song from '{}' -> {}", mod.filename().string(), song.string());
+        _putenv_s("PDC_SET_BREAK_SONG", song.string().c_str());
+        if (legacy_key) {
+          REXLOG_INFO("mods: set-break song from '{}' (legacy 180_song key) -> {}",
+                      mod.filename().string(), song.string());
+        } else {
+          REXLOG_INFO("mods: set-break song from '{}' -> {}", mod.filename().string(),
+                      song.string());
+        }
         break;
       }
     }

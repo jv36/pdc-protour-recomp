@@ -135,8 +135,8 @@ public static class GameLauncher
                      k.StartsWith("PDC_ONLINE_", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(k, "PDC_SKIP_INTRO", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(k, "PDC_MODS_DIR", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(k, "PDC_SET_BREAK_SONG", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(k, "PDC_180_SONG", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(k, "PDC_180_TEST", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(k, "PDC_DUMP_IMAGE", StringComparison.OrdinalIgnoreCase)).ToList())
             psi.Environment.Remove(key);
         if (settings.SkipIntro)

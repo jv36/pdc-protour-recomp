@@ -413,23 +413,23 @@
                                 Click="ImportSongButton_Click"/>
                     </Grid>
                     <Border Height="1" Background="#DDDDDD" Margin="0,0,0,10"/>
-                    <TextBlock Text="180 song (host PCM mixer)" Style="{StaticResource SectionTitle}"/>
-                    <TextBlock Text="Plays a custom PCM/float WAV when a player hits 180. Any 8/16-bit PCM or 32-bit float WAV works; it is stored in the mod and declared in mod.json."
+                    <TextBlock Text="Between-sets song (host PCM mixer)" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Text="Plays a custom PCM/float WAV during the break after each won set (when another set remains) and stops when the next set begins. Any 8/16-bit PCM or 32-bit float WAV works; it is stored in the mod and declared in mod.json."
                                Foreground="#555555" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,3"/>
-                    <TextBlock x:Name="Current180Text" Text="Current mod: not set" Foreground="#555555" FontSize="10.5"
+                    <TextBlock x:Name="CurrentBreakSongText" Text="Current mod: not set" Foreground="#555555" FontSize="10.5"
                                Margin="0,0,0,7"/>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="106"/>
+                            <ColumnDefinition Width="130"/>
                         </Grid.ColumnDefinitions>
-                        <Button Grid.Column="0" x:Name="Choose180Button" Content="Choose PCM WAV&#x2026;"
+                        <Button Grid.Column="0" x:Name="ChooseBreakSongButton" Content="Choose PCM WAV&#x2026;"
                                 Style="{StaticResource BaseButton}" Height="32" FontSize="11"
-                                Click="Choose180Button_Click"/>
-                        <Button Grid.Column="2" x:Name="Set180Button" Content="Set 180 song"
-                                Style="{StaticResource BaseButton}" Height="32" FontSize="12"
-                                Click="Set180Button_Click"/>
+                                Click="ChooseBreakSongButton_Click"/>
+                        <Button Grid.Column="2" x:Name="SetBreakSongButton" Content="Set between-sets song"
+                                Style="{StaticResource BaseButton}" Height="32" FontSize="11"
+                                Click="SetBreakSongButton_Click"/>
                     </Grid>
                 </StackPanel>
             </Grid>

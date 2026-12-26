@@ -13,7 +13,7 @@ public sealed class ModEntry
     public string Version { get; init; } = "";
     public string Author { get; init; } = "";
     public string Description { get; init; } = "";
-    public bool Has180Song { get; init; }
+    public bool HasSetBreakSong { get; init; }
 
     public string Details
     {
@@ -22,7 +22,7 @@ public sealed class ModEntry
             var parts = new List<string>();
             if (!string.IsNullOrWhiteSpace(Version)) parts.Add("v" + Version);
             if (!string.IsNullOrWhiteSpace(Author)) parts.Add("by " + Author);
-            if (Has180Song) parts.Add("180 song");
+            if (HasSetBreakSong) parts.Add("between-sets song");
             var meta = string.Join(" - ", parts);
             if (!string.IsNullOrWhiteSpace(Description) && !string.IsNullOrWhiteSpace(meta))
                 return meta + ": " + Description;
@@ -133,7 +133,7 @@ public static class ModManager
     {
         var folder = FindFolder(root, name) ?? System.IO.Path.Combine(root, name);
         string version = "", author = "", description = "";
-        var has180 = false;
+        var hasSetBreakSong = false;
         var manifest = System.IO.Path.Combine(folder, "mod.json");
         if (File.Exists(manifest))
         {
@@ -146,7 +146,8 @@ public static class ModManager
                     version = GetString(obj, "version");
                     author = GetString(obj, "author");
                     description = GetString(obj, "description");
-                    has180 = !string.IsNullOrWhiteSpace(GetString(obj, "180_song"));
+                    hasSetBreakSong = !string.IsNullOrWhiteSpace(GetString(obj, "set_break_song")) ||
+                                      !string.IsNullOrWhiteSpace(GetString(obj, "180_song"));
                 }
             }
             catch
@@ -162,7 +163,7 @@ public static class ModManager
             Version = version,
             Author = author,
             Description = description,
-            Has180Song = has180,
+            HasSetBreakSong = hasSetBreakSong,
         };
     }
 

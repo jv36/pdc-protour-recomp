@@ -2986,15 +2986,18 @@ REX_DETOUR(sub_8237E6C0, void, (PPCContext& ctx, u32 obj, u32 res)) {
 }
 
 // ---------------------------------------------------------------------------
-// Experimental 180 song (asset-free feature mod prototype).
+// Between-sets song (asset-free feature mod).
 //
-// PDC_180_SONG=<pcm16/float wav> plays a host-side stereo WAV when a player hits three
-// treble-20 darts in a row. The title's own render driver submits 6-channel float frames
-// (FL, FR, C, LFE, SL, SR; 256 samples per channel at 48 kHz, big-endian floats) through
-// __imp__XAudioSubmitRenderDriverFrame; we mix into FL/FR before forwarding to the SDK HLE.
-// The scoring hook below counts consecutive treble-20 darts by the same player (a player can
-// only throw three darts in a row in one turn), so no XMA2 encoder is needed for new music.
-// Set PDC_180_TEST=1 to force every dart to treble 20 for testing.
+// PDC_SET_BREAK_SONG=<pcm16/float wav> plays a host-side stereo WAV during the break after
+// a set is won, while another set remains. The title itself plays no music between sets
+// (just the walk-off/return cutscene and crowd/commentary), so we mix into its own audio:
+// its render driver submits 6-channel float frames (FL, FR, C, LFE, SL, SR; 256 samples per
+// channel at 48 kHz, big-endian floats) through __imp__XAudioSubmitRenderDriverFrame; we add
+// our FL/FR samples over those channels before forwarding to the SDK HLE.
+// The set/match evaluator (sub_82379E08) tells us when a set was just won: if the match is
+// not over we start the song, and the next set's first scored dart (sub_82382AD0) stops it.
+// This means a custom WAV plays once per set break for as long as the break lasts, with no
+// XMA2 encoder needed for new music.
 // ---------------------------------------------------------------------------
 
 std::mutex g_song_mutex;
@@ -3002,7 +3005,16 @@ std::mutex g_song_load_mutex;
 std::vector<float> g_song_pcm;  // interleaved stereo, 48 kHz
 std::atomic<size_t> g_song_pos{0};
 std::atomic<bool> g_song_ready{false};
+std::atomic<bool> g_set_break_active{false};
 std::string g_song_loaded_path;
+
+const char* SetBreakSongPath() {
+  const char* path = std::getenv("PDC_SET_BREAK_SONG");
+  if (path == nullptr || *path == '\0') {
+    path = std::getenv("PDC_180_SONG");  // compatibility with older mods/tests
+  }
+  return (path != nullptr && *path != '\0') ? path : nullptr;
+}
 
 float ReadBeF32(const u8* p) {
   u32 v = 0;
@@ -3098,16 +3110,16 @@ bool LoadWav48kStereo(const char* path, std::vector<float>& out) {
   return true;
 }
 
-void Start180Song() {
-  const char* path = std::getenv("PDC_180_SONG");
-  if (!path || !*path) {
+void StartSetBreakSong() {
+  const char* path = SetBreakSongPath();
+  if (!path) {
     return;
   }
   std::lock_guard<std::mutex> load_lock(g_song_load_mutex);
   if (g_song_loaded_path != path || g_song_pcm.empty()) {
     std::vector<float> pcm;
     if (!LoadWav48kStereo(path, pcm)) {
-      REXLOG_WARN("MOD 180: cannot load PCM WAV '{}'", path);
+      REXLOG_WARN("MOD SETBREAK: cannot load PCM WAV '{}'", path);
       return;
     }
     {
@@ -3115,39 +3127,30 @@ void Start180Song() {
       g_song_pcm = std::move(pcm);
       g_song_pos.store(0);
       g_song_ready.store(true);
+      g_set_break_active.store(true);
     }
     g_song_loaded_path = path;
-    REXLOG_INFO("MOD 180: loaded '{}' ({} stereo frames)", path, g_song_pcm.size() / 2);
+    REXLOG_INFO("MOD SETBREAK: loaded '{}' ({} stereo frames)", path, g_song_pcm.size() / 2);
   } else {
-    std::lock_guard<std::mutex> lock(g_song_mutex);
-    g_song_pos.store(0);
-    g_song_ready.store(true);
+    {
+      std::lock_guard<std::mutex> lock(g_song_mutex);
+      g_song_pos.store(0);
+      g_song_ready.store(true);
+      g_set_break_active.store(true);
+    }
   }
-  REXLOG_INFO("MOD 180: playing '{}'", path);
+  REXLOG_INFO("MOD SETBREAK: playing '{}' (set break)", path);
 }
 
-void TrackDartFor180(u8 hit, u32 player) {
-  static u32 last_player = 0xffffffffu;
-  static int t20_streak = 0;
-  if (hit == ((20u << 2) | 1u)) {  // treble 20
-    if (player == last_player) {
-      ++t20_streak;
-    } else {
-      last_player = player;
-      t20_streak = 1;
-    }
-    if (t20_streak >= 3) {
-      t20_streak = 0;
-      REXLOG_INFO("MOD 180: 180 detected (player {})", player);
-      Start180Song();
-    }
-  } else {
-    last_player = player;
-    t20_streak = 0;
+void StopSetBreakSong(const char* reason) {
+  if (!g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
+    return;
   }
+  g_song_ready.store(false, std::memory_order_release);
+  REXLOG_INFO("MOD SETBREAK: stopped after {} frames ({})", g_song_pos.load(), reason);
 }
 
-void Mix180IntoFrame(u8* base, u32 samples_ptr) {
+void MixSetBreakIntoFrame(u8* base, u32 samples_ptr) {
   if (!g_song_ready.load(std::memory_order_acquire) || samples_ptr < 0x10000) {
     return;
   }
@@ -3160,6 +3163,9 @@ void Mix180IntoFrame(u8* base, u32 samples_ptr) {
   const size_t pos = g_song_pos.load(std::memory_order_relaxed);
   if (pos >= frames) {
     g_song_ready.store(false, std::memory_order_release);
+    if (g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
+      REXLOG_INFO("MOD SETBREAK: finished after {} frames", frames);
+    }
     return;
   }
   const size_t n = (frames - pos) < kSamples ? (frames - pos) : kSamples;
@@ -3180,13 +3186,16 @@ void Mix180IntoFrame(u8* base, u32 samples_ptr) {
   }
   if (pos + n >= frames) {
     g_song_ready.store(false, std::memory_order_release);
+    if (g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
+      REXLOG_INFO("MOD SETBREAK: finished after {} frames", frames);
+    }
   } else {
     g_song_pos.store(pos + n, std::memory_order_relaxed);
   }
 }
 
 REX_HOOK_RAW(__imp__XAudioSubmitRenderDriverFrame) {
-  Mix180IntoFrame(base, ctx.r4.u32);
+  MixSetBreakIntoFrame(base, ctx.r4.u32);
   static PPCFunc* s_submit = nullptr;
   if (!s_submit) {
     for (const auto& entry : rex::kernel::GetExports(rex::kernel::ExportModule::kXboxkrnl)) {
@@ -3196,11 +3205,11 @@ REX_HOOK_RAW(__imp__XAudioSubmitRenderDriverFrame) {
       }
     }
   }
-  if (std::getenv("PDC_180_SONG") != nullptr) {
+  if (SetBreakSongPath() != nullptr) {
     static bool logged = false;
     if (!logged) {
       logged = true;
-      REXLOG_INFO("MOD 180: audio submit hook active (forward={})", s_submit != nullptr);
+      REXLOG_INFO("MOD SETBREAK: audio submit hook active (forward={})", s_submit != nullptr);
     }
   }
   if (s_submit) {
@@ -3216,6 +3225,9 @@ REX_HOOK_RAW(__imp__XAudioSubmitRenderDriverFrame) {
 // PDC_ONLINE_TEST_PLAY=1 overrides the dart's hit byte to a deterministic checkout-aware target
 // so an automated two-window run can finish legs/matches with scripted input.
 REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
+  if (g_set_break_active.load(std::memory_order_acquire)) {
+    StopSetBreakSong("next set");
+  }
   const bool exp = ExperimentEnabled();
   const bool trace = exp && std::getenv("PDC_ONLINE_TRACE") != nullptr;
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
@@ -3227,13 +3239,20 @@ REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
       rem0 = ReadBe32(base, obj + 152 + 12 * player);
       flag0 = base[obj + 160 + 12 * player];
       const char* play = std::getenv("PDC_ONLINE_TEST_PLAY");
-      const bool host0_mode =
+      bool host0_mode =
           play != nullptr && (std::strcmp(play, "host0") == 0 || std::strcmp(play, "host0fast") == 0);
+      if (play != nullptr && std::strcmp(play, "host0sets") == 0) {
+        host0_mode = true;
+      }
       if (play != nullptr && std::strcmp(play, "host0fast") == 0) {
         // Test-only: shorten the match to 1 set of best-of-3 legs (first to 2) so an automated
         // run reaches the set/match-end flow quickly. [0x828534BC]=sets, [0x828534B4]=legs/set.
         WriteBe32(base, 0x828534BC, 1);
         WriteBe32(base, 0x828534B4, 3);
+      } else if (play != nullptr && std::strcmp(play, "host0sets") == 0) {
+        // Test-only: 2 sets of best-of-1 leg to exercise the between-sets flow quickly.
+        WriteBe32(base, 0x828534BC, 2);
+        WriteBe32(base, 0x828534B4, 1);
       }
       if (play != nullptr && rem0 > 0 && rem0 <= 1000) {
         u32 hit = orig_hit;
@@ -3259,19 +3278,11 @@ REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
       }
     }
   }
-  if (std::getenv("PDC_180_TEST") != nullptr && obj >= 0x10000 && res >= 0x10000) {
-    base[res + 36] = static_cast<u8>((20u << 2) | 1u);  // force treble 20 for 180 tests
-  }
   if (trace) {
     REXLOG_INFO("ONLINE DART: obj={:#x} res={:#x} player={} rem={} flag={} hit={:#x}->{:#x}", obj, res,
                 player, rem0, flag0, orig_hit, res >= 0x10000 ? base[res + 36] : 0);
   }
-  const u8 final_hit = (res >= 0x10000) ? base[res + 36] : 0;
-  const u32 final_player = (obj >= 0x10000) ? ReadBe32(base, obj + 24) : 0xffffffffu;
   original(ctx, obj, res);
-  if (obj >= 0x10000 && res >= 0x10000) {
-    TrackDartFor180(final_hit, final_player);
-  }
   if (trace && obj >= 0x10000 && player < 4) {
     REXLOG_INFO("ONLINE DART:   after rem={} flag={} obj32={} obj44={} obj46={}",
                 ReadBe32(base, obj + 152 + 12 * player), base[obj + 160 + 12 * player],
@@ -3307,6 +3318,31 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
                 winner, ReadBe32(base, 0x82853494), ReadBe32(base, 0x82853498),
                 ReadBe32(base, 0x828534A4), ReadBe32(base, 0x828534A8), ReadBe32(base, 0x8285348C),
                 ReadBe32(base, 0x828534C0), ReadBe32(base, 0x828534BC), base[0x82853241]);
+  }
+}
+
+// The title's dynamic-music reset (called on level/menu transitions) also ends a set-break
+// song, so leaving the match during the cutscene doesn't leave it playing over the menu.
+REX_DETOUR(sub_8224C960, void, (PPCContext& ctx)) {
+  StopSetBreakSong("music reset");
+  original(ctx);
+}
+
+// Set/match evaluator: called from the leg-win handler after updating the score counters.
+// When the per-player set counts increase (a set was just won), start the between-sets song
+// unless this set ended the match. leg counters (0x82853494/98) are reset here as well;
+// sets (0x828534A4/A8), match-over flag 0x82853241.
+REX_DETOUR(sub_82379E08, void, (PPCContext& ctx)) {
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  const u32 sets_before = ReadBe32(base, 0x828534A4) + ReadBe32(base, 0x828534A8);
+  original(ctx);
+  const u32 sets_after = ReadBe32(base, 0x828534A4) + ReadBe32(base, 0x828534A8);
+  if (sets_after > sets_before) {
+    if (base[0x82853241] != 0) {
+      StopSetBreakSong("match over");
+    } else {
+      StartSetBreakSong();
+    }
   }
 }
 

@@ -246,10 +246,10 @@ def cmd_song_import(ctx: GameContext, args) -> int:
     return 0
 
 
-def cmd_song_180(ctx: GameContext, args) -> int:
-    rel, full = project.set_180_song(ctx, args.mod, args.wav)
-    print(f"180 song set in mod '{args.mod}': {rel} ({full})")
-    print("The title reads mod.json '180_song' automatically on launch.")
+def cmd_song_setbreak(ctx: GameContext, args) -> int:
+    rel, full = project.set_set_break_song(ctx, args.mod, args.wav)
+    print(f"between-sets song set in mod '{args.mod}': {rel} ({full})")
+    print("The title plays it during the break after each won set (mod.json 'set_break_song').")
     return 0
 
 
@@ -280,7 +280,7 @@ def cmd_wizard(ctx: GameContext, args) -> int:
         print("  4) Replace an arena level")
         print("  5) Replace an FMV video")
         print("  6) Replace a walkout/streaming song with another existing XMA2 stream")
-        print("  7) Set a custom 180 song (PCM WAV)")
+        print("  7) Set a custom between-sets song (PCM WAV)")
         print("  0) Finish")
         choice = _ask("Choice", "0")
         if choice == "0":
@@ -333,7 +333,7 @@ def cmd_wizard(ctx: GameContext, args) -> int:
         elif choice == "7":
             path = _ask("Path to PCM WAV file")
             if path:
-                rel, _ = project.set_180_song(ctx, name, path)
+                rel, _ = project.set_set_break_song(ctx, name, path)
                 print("  saved", rel)
         else:
             print("  unknown choice")
@@ -452,10 +452,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("target")
     p.add_argument("wav")
     p.set_defaults(func=cmd_song_import)
-    p = sub.add_parser("song-180", help="set a custom PCM WAV to play on a 180")
+    p = sub.add_parser("song-setbreak", aliases=["song-180"],
+                       help="set a custom PCM WAV to play between sets")
     p.add_argument("mod")
     p.add_argument("wav")
-    p.set_defaults(func=cmd_song_180)
+    p.set_defaults(func=cmd_song_setbreak)
     return parser
 
 

@@ -5,8 +5,8 @@ Asura assets from stacked VFS overlay folders (`mods/`), the whole asset tree ha
 unpacked and catalogued, and `tools/pdcmod.py` creates and edits mods (CLI + wizard; see
 `docs/MODS_TOOLKIT.md`). Verified on the running game: text edits in the main menu,
 swapping a character model between slots, replacing the dartboard in an arena, and a
-custom 180 song driven by `mod.json`. Gameplay/table mods (extra roster slots, new
-venues) are understood and scoped below.
+custom between-sets song driven by `mod.json`. Gameplay/table mods (extra roster slots,
+new venues) are understood and scoped below.
 
 Everything here was derived from our own copy of the game (`default.xex` + assets). No game
 files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/` are ignored.
@@ -32,11 +32,13 @@ files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/`
   entry. No cache clearing was needed between the tests.
 - `PDC_DUMP_IMAGE=<file>` dumps the loaded 0x82000000-0x828E0000 XEX image (9,306,112 bytes)
   for offline table/string analysis. It is a diagnostic-only hook.
-- A mod's `mod.json` can set `"180_song": "audio/180.wav"` (written by
-  `pdcmod song-180`); the loader resolves it relative to the first active mod that declares
-  it and exports `PDC_180_SONG` before guest launch. An existing `PDC_180_SONG` environment
-  variable wins.
-- Log line on startup: `mods: enabled '<name>' (<path>)` (plus `mods: 180 song from ...`).
+- A mod's `mod.json` can set `"set_break_song": "audio/setbreak.wav"` (written by
+  `pdcmod song-setbreak`); the loader resolves it relative to the first active mod that
+  declares it and exports `PDC_SET_BREAK_SONG` before guest launch. An existing
+  `PDC_SET_BREAK_SONG` environment variable wins (the old `PDC_180_SONG` env var and
+  `"180_song"` manifest key are still accepted as aliases).
+- Log line on startup: `mods: enabled '<name>' (<path>)` (plus
+  `mods: set-break song from ...`).
 
 All runtime overrides stay optional: with no `mods/` folder the game behaves like `main`.
 
@@ -150,8 +152,10 @@ same Xbox format if you need a prebuilt tool. Unpacked assets live in `.tools/un
   - `Sounds/GmSnd.enBE` (171 MB raw) has speaker/line metadata (`DLET`/`DLLT`/`DLLN`) and
     an `ASTS` bank with 4320 XMA2 speech clips (commentary/referee/MC, including 10 files
     with `180` in their names, e.g. `bs_s_180.wav`, `rb_s_180.wav`, `TE_180_*.wav`).
-  - No dedicated 180 *music* track exists in the shipped data; 180 is commentary + crowd
-    reactions only.
+  - No shipped music track exists for 180s or set breaks; 180 is commentary + crowd
+    reactions only. The dynamic-music trace (`DMT_*` triggers) shows `DMT_Walkin_<pro>`
+    and `DMT_Walkin_Stop` at match start, then no music event across set breaks (only the
+    walk-off/return cutscene, crowd/commentary and SFX).
 - **FMVs**: `FMV/*.bik` are Bink 1 videos; boot logos are `OG_logo`, `PDC_logo`, `redoubt`
   (already skipped when `PDC_SKIP_INTRO` is set). Replacing `.bik` files is a straightforward
   asset swap if you have a Bink encoder; the engine only needs the filename.
@@ -174,17 +178,19 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
    over `board_eclipse_prolg{,_nrm,_rel}.tga` inside `Envs/env_03.xbox360` and overlaying
    the raw env file changes the in-arena board to the practice/trainer look
    (`.tools/modboard3/g_057,1s.png`; baseline `.tools/modchar/g_059,1s.png`).
-4. **180 song (feature hook)**: `pdc_protour_hooks.cpp` now contains an experimental
-   host-side music player. `PDC_180_SONG=<pcm wav>` (or `mod.json`'s `"180_song"` via
-   `pdcmod song-180`) loads any 8/16-bit PCM or 32-bit float WAV (resampled to 48 kHz
+4. **Between-sets song (feature hook)**: `pdc_protour_hooks.cpp` contains a host-side
+   music player. `PDC_SET_BREAK_SONG=<pcm wav>` (or `mod.json`'s `"set_break_song"` via
+   `pdcmod song-setbreak`) loads any 8/16-bit PCM or 32-bit float WAV (resampled to 48 kHz
    stereo) and mixes it into the title's own audio frames in a
-   `__imp__XAudioSubmitRenderDriverFrame` hook; `TrackDartFor180` counts consecutive
-   treble-20 darts by the same player in the `sub_82382AD0` scoring detour and starts the
-   song on the third one (180). `PDC_180_TEST=1` forces every dart to treble 20 for
-   testing. Verified via both the env var and `mods/demo-toolkit/mod.json`: log shows
-   `mods: 180 song from 'demo-toolkit'` plus `audio submit hook active (forward=true)`,
-   `180 detected (player 0)`, `loaded ...`, `playing ...`. This bypasses XMA2 entirely
-   for custom music; launcher UI/exposed setting still to do.
+   `__imp__XAudioSubmitRenderDriverFrame` hook. The set/match evaluator (`sub_82379E08`)
+   notices when a player's set count increases; if the match is not over, the song starts
+   from the beginning for the break. It stops when the next set's first dart is scored
+   (`sub_82382AD0`), when it reaches EOF, or on a dynamic-music reset (`sub_8224C960`).
+   Verified via `mod.json`: log shows `mods: set-break song from '...'`, audio submit hook
+   active, `MOD SETBREAK: loaded ...`, `playing ...` after the set win and
+   `stopped after N frames (next set)` on the following set. This bypasses XMA2 entirely
+   for custom music; `PDC_ONLINE_TEST_PLAY=host0sets` shortens an automated match to two
+   single-leg sets for testing.
 
 ## What is feasible for the roadmap
 
@@ -196,7 +202,7 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 | New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
 | Updated dartboard | Yes | Replace the three board DDS payloads (and/or `Board_Pro` model) in env files, `Frontend.xbox360`, or `Darts/Board_Trainer.asrBE`. Verified. |
 | New walkout songs | Partly | `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable; swapping an existing XMA2 track/entry works entirely with asset edits. Truly new audio needs an XMA2 encoder (Xbox tool) because the title decodes XMA2. Custom slots 1-8 already exist. |
-| 180 song / 180 celebration | Yes (prototype) | No shipped 180 music. Implemented in hooks: per-dart scoring detour (`sub_82382AD0`) detects three consecutive treble-20 darts by one player and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (`PDC_180_SONG`, 48 kHz stereo) into the 6-channel float output frame. `PDC_180_TEST=1` forces T20 for tests. See proof of concept 4. |
+| Between-sets song | Yes | No shipped set-break music exists. Implemented in hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues, and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (`PDC_SET_BREAK_SONG`, 48 kHz stereo) into the 6-channel float output frame during the break. The next set's first scored dart (`sub_82382AD0`) stops it. See proof of concept 4. |
 | New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
 
 ### Caveats / open questions
@@ -223,7 +229,7 @@ python tools\pdcmod.py new my-mod
 python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
 python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
-python tools\pdcmod.py song-180 my-mod 180.wav
+python tools\pdcmod.py song-setbreak my-mod setbreak.wav
 ```
 
 It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/ASTS/RSCF

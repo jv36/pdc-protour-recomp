@@ -21,7 +21,7 @@ python tools\pdcmod.py new my-mod --description "My first mod"
 python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
 python tools\pdcmod.py character-swap my-mod Taylor A_Jenkins
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
-python tools\pdcmod.py song-180 my-mod C:\path\to\180.wav
+python tools\pdcmod.py song-setbreak my-mod C:\path\to\setbreak.wav
 python tools\pdcmod.py mods
 ```
 
@@ -59,7 +59,7 @@ python tools\pdcmod.py wizard
 
 | Command | What it does |
 |---|---|
-| `wizard [--name NAME]` | Interactive mod creator menu (text, character, dartboard, arena, FMV, song, 180 song). |
+| `wizard [--name NAME]` | Interactive mod creator menu (text, character, dartboard, arena, FMV, song, between-sets song). |
 | `new NAME [--description ...] [--author ...] [--no-activate]` | Create `mods/NAME/mod.json`, enable at highest priority. |
 | `where` | Print the resolved game folder, assets folder, mods folder and `active.txt`. |
 | `mods` | Show active order (`active.txt`) and inactive mods. |
@@ -81,7 +81,7 @@ python tools\pdcmod.py wizard
 | `fmv-swap MOD NAME FILE.bik` | Replace `FMV/NAME.bik` (e.g. `OG_logo`, `PDC_logo`, `Redoubt`). |
 | `song-swap MOD TARGET_STREAM SOURCE_STREAM` | Rebuild `StreamingSounds.asrBE` with TARGET's payload replaced by another existing stream's audio (no XMA2 encoder needed). |
 | `song-import MOD TARGET_STREAM FILE.wav` | Replace a streaming entry with an external XMA2 WAV (`fmt` tag 0x0166). |
-| `song-180 MOD FILE.wav` | Copy a PCM/float WAV into the mod (`audio/180.wav`) and set `"180_song"` in `mod.json`. The game loader passes it to the 180-song hook automatically. |
+| `song-setbreak MOD FILE.wav` | Copy a PCM/float WAV into the mod (`audio/setbreak.wav`) and set `"set_break_song"` in `mod.json`. The game loader passes it to the between-sets hook automatically; it plays on the break after each won set while another set remains, stopping when the next set begins. (`song-180` remains as a legacy CLI alias.) |
 
 Global options: `--game DIR`, `--mods-dir DIR`, `--no-cache`.
 
@@ -109,10 +109,11 @@ Global options: `--game DIR`, `--mods-dir DIR`, `--no-cache`.
     Chars/Taylor_Walkin.asrBE
     Envs/env_03.xbox360
     Sounds/StreamingSounds.asrBE
-    audio/180.wav
+    audio/setbreak.wav
   ```
-  `mod.json` only carries metadata (and `180_song` for the game loader); the VFS overlay
-  serves every other file by path.
+  `mod.json` only carries metadata (and `set_break_song` for the game loader); the VFS overlay
+  serves every other file by path. (Files saved with the old `audio/180.wav` + `"180_song"`
+  layout still load via the compatibility alias.)
 
 ## Launcher Mods tab
 
@@ -120,7 +121,7 @@ The launcher's **Mods** tab manages the same `<game folder>/mods/` directory and
 format as this toolkit and the game loader:
 
 - Lists installed mods with checkboxes (checked = enabled in `active.txt`) and `mod.json`
-  metadata (version/author/description, `180 song` marker).
+  metadata (version/author/description, `between-sets song` marker).
 - **Move up / Move down** changes priority among enabled mods (first line wins, matching the
   overlay order).
 - **Install mod (.zip)…** extracts a `pdcmod pack` archive (or a normal zip with a single
@@ -148,7 +149,7 @@ Tabs:
   swap (optional loading screen), FMV replacement (`.bik` picker).
 - **Audio** — list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
-  the 180 song (writes `audio/180.wav` + `mod.json`).
+  the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
 
 Run from the repo (Python + toolkit found automatically):
 
@@ -175,9 +176,11 @@ reports errors from the toolkit in the footer.
 
 - `new` + `text-set ... S_EXHIBITION "Tournament Mode"` (longer than the original)
   rendered "Tournament Mode" on the main menu in the release build.
-- `song-180` + `mod.json` was picked up at launch (`mods: 180 song from 'demo-toolkit'`
-  in the log, audio hook active); the `PDC_180_SONG` environment variable still overrides
-  the manifest for tests.
+- `song-setbreak` + `mod.json` was picked up at launch (`mods: set-break song from ...`
+  in the log, audio hook active); the `PDC_SET_BREAK_SONG` environment variable still
+  overrides the manifest for tests. In a two-set automated match the log shows the WAV
+  loaded and played when the first set was won and stopped when the next set's first dart
+  was scored (`MOD SETBREAK: stopped after N frames (next set)`).
 - `character-swap` and `dartboard-swap` produce the same overlays that were verified
   in-game (see `docs/MODS.md`).
 - `song-swap` / `ASTS` round-trip is byte-identical when unchanged.
@@ -186,7 +189,8 @@ reports errors from the toolkit in the footer.
 
 - Streaming walkout songs and SFX still need XMA2 audio for the engine's normal mixer;
   `song-swap` reuses existing XMA2 streams, `song-import` needs an XMA2 encoder. The
-  180-song path is different: it mixes PCM in the host hook, so any PCM/float WAV works.
+  between-sets song path is different: it mixes PCM in the host hook, so any PCM/float WAV
+  works (it plays once per set break and is cut off when the next set starts).
 - `character-swap` swaps the model + walk-in animation only. Names/trivia/portraits live
   in `Text/Menu` and `GUIMenu/Front_End.guiBE`; darts are separate `Darts/*.asrBE` files.
   All can be overlaid manually or extended with new toolkit commands later.
