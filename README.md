@@ -199,10 +199,11 @@ Real Xbox controllers also work through the SDL3 and XInput HID drivers.
 
 ## Launcher, online play and release package
 
-The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.0-win64.zip`,
-~70 MB). It contains **no game data**: only `PDCLauncher.exe`, the recompiled game runtime
-(`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs) and `extract-xiso`. You still need your own
-Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
+The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.1-win64.zip`,
+~127 MB). It contains **no game data**: `PDCLauncher.exe`, `PDCModCreator.exe`, the recompiled
+game runtime (`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs + `extract-xiso`), the bundled
+`payload\chasethesun.wav` between-sets track and the mod toolkit under `tools\`. You still
+need your own Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
 
 1. Unzip the release anywhere and run `PDCLauncher.exe`.
 2. Pick your `.iso` / `.xiso` or extracted game folder, then choose a writable install folder.
