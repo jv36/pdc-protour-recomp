@@ -3008,12 +3008,65 @@ std::atomic<bool> g_song_ready{false};
 std::atomic<bool> g_set_break_active{false};
 std::string g_song_loaded_path;
 
+std::filesystem::path HookExecutableDir() {
+  wchar_t buf[MAX_PATH] = {};
+  const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  std::error_code ec;
+  if (n == 0 || n >= MAX_PATH) {
+    return std::filesystem::current_path(ec);
+  }
+  return std::filesystem::path(buf).parent_path();
+}
+
+// Resolution order: explicit env override (also used by mod manifests via main.cpp), then the
+// bundled/installed "Chase the Sun" between-sets track next to the game executable or in the
+// install/development tree. This makes the song a built-in feature instead of requiring a mod.
 const char* SetBreakSongPath() {
   const char* path = std::getenv("PDC_SET_BREAK_SONG");
   if (path == nullptr || *path == '\0') {
     path = std::getenv("PDC_180_SONG");  // compatibility with older mods/tests
   }
-  return (path != nullptr && *path != '\0') ? path : nullptr;
+  if (path != nullptr && *path != '\0') {
+    return path;
+  }
+
+  static std::once_flag once;
+  static std::string builtin_path;
+  std::call_once(once, [] {
+    std::error_code ec;
+    const std::filesystem::path exe_dir = HookExecutableDir();
+    const std::filesystem::path cwd = std::filesystem::current_path(ec);
+    std::vector<std::filesystem::path> candidates;
+    auto add = [&](const std::filesystem::path& p) {
+      if (!p.empty()) candidates.push_back(p);
+    };
+    auto add_dir = [&](const std::filesystem::path& dir) {
+      if (dir.empty()) return;
+      add(dir / "chasethesun.wav");
+      add(dir / "audio" / "chasethesun.wav");
+      add(dir / "assets" / "chasethesun.wav");
+    };
+    add_dir(exe_dir);
+    add_dir(cwd);
+    std::filesystem::path up = exe_dir;
+    for (int i = 0; i < 6 && !up.empty(); ++i) {
+      up = up.parent_path();
+      add_dir(up);
+    }
+    up = cwd;
+    for (int i = 0; i < 3 && !up.empty(); ++i) {
+      up = up.parent_path();
+      add_dir(up);
+    }
+    for (const auto& candidate : candidates) {
+      if (std::filesystem::is_regular_file(candidate, ec)) {
+        builtin_path = candidate.string();
+        REXLOG_INFO("MOD SETBREAK: using built-in between-sets song -> {}", builtin_path);
+        break;
+      }
+    }
+  });
+  return builtin_path.empty() ? nullptr : builtin_path.c_str();
 }
 
 float ReadBeF32(const u8* p) {

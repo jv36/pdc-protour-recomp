@@ -31,6 +31,8 @@ For now, fully working:
   see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`); plus a launcher-styled **Mod Creator** WPF UI
   (`launcher/PDCModCreator`) wrapping the toolkit (text, character/dartboard/arena/FMV swaps,
   walkout song swaps, between-sets song)
+- built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
+  automatically on set breaks offline and online, with mod/env overrides still supported)
 
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.

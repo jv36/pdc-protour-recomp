@@ -8,6 +8,9 @@
 # Local asset mods (game data)
 /mods/
 
+# Bundled between-sets music track (shipped in release payload, not source control)
+/chasethesun.wav
+
 # Local tooling / reference checkouts
 /.tools/
 /.ref/

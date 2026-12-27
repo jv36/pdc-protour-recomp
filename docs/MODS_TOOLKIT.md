@@ -81,7 +81,7 @@ python tools\pdcmod.py wizard
 | `fmv-swap MOD NAME FILE.bik` | Replace `FMV/NAME.bik` (e.g. `OG_logo`, `PDC_logo`, `Redoubt`). |
 | `song-swap MOD TARGET_STREAM SOURCE_STREAM` | Rebuild `StreamingSounds.asrBE` with TARGET's payload replaced by another existing stream's audio (no XMA2 encoder needed). |
 | `song-import MOD TARGET_STREAM FILE.wav` | Replace a streaming entry with an external XMA2 WAV (`fmt` tag 0x0166). |
-| `song-setbreak MOD FILE.wav` | Copy a PCM/float WAV into the mod (`audio/setbreak.wav`) and set `"set_break_song"` in `mod.json`. The game loader passes it to the between-sets hook automatically; it plays on the break after each won set while another set remains, stopping when the next set begins. (`song-180` remains as a legacy CLI alias.) |
+| `song-setbreak MOD FILE.wav` | Copy a PCM/float WAV into the mod (`audio/setbreak.wav`) and set `"set_break_song"` in `mod.json`. This overrides the built-in "Chase the Sun" break track for that mod; the game loader passes it to the between-sets hook automatically. It plays on the break after each won set while another set remains, stopping when the next set begins. (`song-180` remains as a legacy CLI alias.) |
 
 Global options: `--game DIR`, `--mods-dir DIR`, `--no-cache`.
 
@@ -180,7 +180,9 @@ reports errors from the toolkit in the footer.
   in the log, audio hook active); the `PDC_SET_BREAK_SONG` environment variable still
   overrides the manifest for tests. In a two-set automated match the log shows the WAV
   loaded and played when the first set was won and stopped when the next set's first dart
-  was scored (`MOD SETBREAK: stopped after N frames (next set)`).
+  was scored (`MOD SETBREAK: stopped after N frames (next set)`). Without a mod/env
+  override the built-in `chasethesun.wav` next to the executable (shipped in the release
+  payload) is used automatically, in offline and online matches.
 - `character-swap` and `dartboard-swap` produce the same overlays that were verified
   in-game (see `docs/MODS.md`).
 - `song-swap` / `ASTS` round-trip is byte-identical when unchanged.
