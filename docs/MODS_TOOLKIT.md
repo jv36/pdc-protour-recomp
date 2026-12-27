@@ -168,6 +168,11 @@ Tabs:
   or values, select a key, edit the value and save it into the selected mod.
 - **Graphics** — character swap (roster slot <- source model), dartboard swap, arena level
   swap (optional loading screen), FMV replacement (`.bik` picker).
+- **Textures** — browse textures in the selected arena env (`env_01..08`) or the match HUD
+  (`GUIMenu/Hud.guiBE`) with search; select a texture and **Export PNG** (editing guide) or
+  **Export raw DDS**; choose a PNG/DDS and **Replace** it in the selected mod; **Swap
+  dartboard model + material** (`dartboard-model`, trainer board); and **Set TV logo**
+  (`tv-logo`, top-right watermark during matches).
 - **Audio** — list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
   the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
@@ -211,6 +216,10 @@ reports errors from the toolkit in the footer.
   surround (`gr_env_02_dartsurround_01.tga`) and HUD scoreboard (`scorebar_texture.tga`) in
   match screenshots; `tv-logo` + `mod.json` showed the top-right watermark in walk-ons and
   gameplay and hid it in the main menu (`.tools/showcase_run/`).
+- Mod Creator **Textures** tab (built Release exe): loads the env texture list, exports the
+  selected texture as PNG (`.tools/ui_export_board.png`, 2,560,822 bytes for the 2048x2048
+  board) and imports a PNG replacement into the selected mod (tested via UI automation;
+  status `Replaced gr_env_03_stage_01.tga in 'ui_tex'.`).
 - `song-swap` / `ASTS` round-trip is byte-identical when unchanged.
 
 ## Limits / next iterations

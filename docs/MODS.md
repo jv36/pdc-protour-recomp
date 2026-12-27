@@ -327,7 +327,9 @@ python tools\pdcmod.py song-setbreak my-mod setbreak.wav
 
 It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/ASTS/RSCF/
 texture editors, mod zip pack/install and an interactive `wizard`; `launcher/PDCModCreator`
-is a launcher-styled WPF UI over the same toolkit. Full command reference and limits:
+is a launcher-styled WPF UI over the same toolkit (including a **Textures** tab to browse
+and export existing textures as PNG editing guides, import replacements, swap the dartboard
+model/material and set the TV logo). Full command reference and limits:
 `docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)
