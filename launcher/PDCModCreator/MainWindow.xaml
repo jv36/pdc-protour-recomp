@@ -84,6 +84,8 @@
                              GroupName="MainTabs" Checked="TextTab_Checked"/>
                 <RadioButton x:Name="GraphicsTab" Content="Graphics" Style="{StaticResource TabRadio}"
                              GroupName="MainTabs" Checked="GraphicsTab_Checked"/>
+                <RadioButton x:Name="TexturesTab" Content="Textures" Style="{StaticResource TabRadio}"
+                             GroupName="MainTabs" Checked="TexturesTab_Checked"/>
                 <RadioButton x:Name="AudioTab" Content="Audio" Style="{StaticResource TabRadio}"
                              GroupName="MainTabs" Checked="AudioTab_Checked"/>
             </StackPanel>
@@ -370,6 +372,157 @@
                                 Click="SwapFmvButton_Click"/>
                     </Grid>
                 </StackPanel>
+
+                <!-- TEXTURES TAB -->
+                <ScrollViewer x:Name="TexturesPanel" Visibility="Collapsed"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="Textures" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                                   Margin="0,0,0,2"/>
+                        <TextBlock Text="Pick a texture, export the current image as a PNG editing guide, then replace it in the selected mod with a PNG or DDS of the same size/format."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,7"/>
+
+                        <TextBlock Text="Texture browser" Style="{StaticResource SectionTitle}"/>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.35*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Asset" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="TextureSourceBox" Style="{StaticResource SettingCombo}" Height="28" FontSize="11.5"
+                                          SelectionChanged="TextureSourceBox_SelectionChanged"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Arena env" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="TextureEnvBox" Style="{StaticResource SettingCombo}" Height="28" FontSize="11.5"
+                                          SelectionChanged="TextureEnvBox_SelectionChanged"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,0,0,5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="52"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Search" Foreground="{StaticResource Ink}" FontSize="11.5" VerticalAlignment="Center"/>
+                            <TextBox Grid.Column="1" x:Name="TextureSearchBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"
+                                     TextChanged="TextureSearchBox_TextChanged"/>
+                        </Grid>
+                        <Border Background="#EDEDED" CornerRadius="10" Padding="6" Margin="0,0,0,5">
+                            <ListBox x:Name="TextureList" Height="115" Background="Transparent" BorderThickness="0"
+                                     Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     SelectionChanged="TextureList_SelectionChanged">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Padding" Value="2,2"/>
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="Row" CornerRadius="6" Background="Transparent" Padding="6,3">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="#E1E1E1"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="#D4D4D4"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding DisplayName}" Foreground="{StaticResource Ink}" FontSize="11.5"
+                                                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Details}" Foreground="#666666" FontSize="10.5"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+                        <TextBlock x:Name="SelectedTextureText" Text="No texture selected" Foreground="#555555" FontSize="10.5"
+                                   TextTrimming="CharacterEllipsis" Margin="2,0,0,5"/>
+                        <Grid Margin="0,0,0,5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" x:Name="ExportTexturePngButton" Content="Export PNG (editing guide)&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                    Click="ExportTexturePngButton_Click"/>
+                            <Button Grid.Column="2" x:Name="ExportTextureDdsButton" Content="Export raw DDS&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                    Click="ExportTextureDdsButton_Click"/>
+                        </Grid>
+                        <Button x:Name="ExportAllTexturesButton" Content="Export all PNGs in this asset to folder&#x2026;"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="11" Margin="0,0,0,4"
+                                Click="ExportAllTexturesButton_Click"/>
+                        <StackPanel Orientation="Horizontal" Margin="2,0,0,6">
+                            <CheckBox x:Name="OpaqueGuideCheck" Style="{StaticResource SettingCheck}" IsChecked="True"
+                                      ToolTip="Writes visible RGB only so alpha-masked textures (like the dartboard face) display fully in image editors."/>
+                            <TextBlock Text="Opaque RGB guide PNGs (ignore alpha mask)" Foreground="#555555" FontSize="10.5"
+                                       VerticalAlignment="Center" Margin="5,0,0,0"/>
+                        </StackPanel>
+                        <Grid Margin="0,0,0,3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" x:Name="ChooseTextureFileButton" Content="Choose PNG/DDS&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                    Click="ChooseTextureFileButton_Click"/>
+                            <Button Grid.Column="2" x:Name="ReplaceTextureButton" Content="Replace texture in mod"
+                                    Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                    Click="ReplaceTextureButton_Click"/>
+                        </Grid>
+                        <TextBlock x:Name="TextureFileText" Text="Replacement image: none selected" Foreground="#666666" FontSize="10.5"
+                                   TextTrimming="CharacterEllipsis" Margin="2,0,0,3"/>
+                        <StackPanel Orientation="Horizontal" Margin="2,0,0,7">
+                            <CheckBox x:Name="KeepAlphaCheck" Style="{StaticResource SettingCheck}" IsChecked="True"
+                                      ToolTip="For PNG imports onto DXT5 textures: keep the texture's original alpha mask (use with opaque RGB guide edits). Uncheck to use the PNG's own alpha."/>
+                            <TextBlock Text="Keep original alpha mask when importing PNG (DXT5)" Foreground="#555555" FontSize="10.5"
+                                       VerticalAlignment="Center" Margin="5,0,0,0"/>
+                        </StackPanel>
+
+                        <Border Height="1" Background="#DDDDDD" Margin="0,0,0,8"/>
+                        <TextBlock Text="Dartboard model + material" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="Swaps the selected arena env's dartboard to the trainer board asset: Board_Pro model payload, MARE material entry and trainer textures (resource name Board_Pro kept)."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                        <Button x:Name="SwapBoardModelButton" Content="Swap dartboard model + material to trainer"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="11" HorizontalAlignment="Left"
+                                Click="SwapBoardModelButton_Click"/>
+
+                        <Border Height="1" Background="#DDDDDD" Margin="0,7,0,8"/>
+                        <TextBlock Text="TV channel logo (top-right in matches)" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="PNG/JPG/BMP watermark drawn top-right during walk-ons and gameplay and hidden in menus; transparent PNG recommended."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" x:Name="ChooseTvLogoButton" Content="Choose logo image&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                    Click="ChooseTvLogoButton_Click"/>
+                            <Button Grid.Column="2" x:Name="SetTvLogoButton" Content="Set TV logo in mod"
+                                    Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                    Click="SetTvLogoButton_Click"/>
+                        </Grid>
+                        <TextBlock x:Name="TvLogoFileText" Text="TV logo: none selected" Foreground="#666666" FontSize="10.5"
+                                   TextTrimming="CharacterEllipsis" Margin="2,3,0,0"/>
+                    </StackPanel>
+                </ScrollViewer>
 
                 <!-- AUDIO TAB -->
                 <StackPanel x:Name="AudioPanel" Visibility="Collapsed">

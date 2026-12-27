@@ -12,7 +12,7 @@ namespace PDCModCreator;
 
 public partial class MainWindow : Window
 {
-    private enum CreatorTab { Mod, Text, Graphics, Audio }
+    private enum CreatorTab { Mod, Text, Graphics, Textures, Audio }
 
     private static readonly string[] TextFiles =
     {
@@ -51,6 +51,29 @@ public partial class MainWindow : Window
         "ENV5_screens", "ENV6_screens", "ENV7_screens", "FrontEnd/DartsBG",
     };
 
+    private const string HudTextureAsset = "GUIMenu/Hud.guiBE";
+
+    private static readonly string[] TextureSources =
+    {
+        "Arena env texture", "Match HUD scoreboard (Hud.guiBE)",
+    };
+
+    private sealed class TextureItem
+    {
+        public string Name { get; }
+        public string Info { get; }
+        public long Size { get; }
+        public string DisplayName { get; }
+        public string Details => $"{Info} — {Name}";
+        public TextureItem(string name, string info, long size)
+        {
+            Name = name;
+            Info = info;
+            Size = size;
+            DisplayName = name.Replace('\\', '/').Split('/').Last();
+        }
+    }
+
     private sealed class TextItem
     {
         public string Key { get; }
@@ -78,9 +101,14 @@ public partial class MainWindow : Window
     private string? _selectedFmvFile;
     private string? _selectedXmaFile;
     private string? _selectedBreakSongFile;
+    private string? _selectedTextureFile;
+    private string? _selectedTvLogoFile;
     private string? _loadedTextFile;
+    private string? _loadedTextureAsset;
     private List<TextItem> _allText = new();
     private List<SongItem> _allSongs = new();
+    private List<TextureItem> _allTextures = new();
+    private readonly Dictionary<string, List<TextureItem>> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _songsLoaded;
 
     public MainWindow()
@@ -110,6 +138,8 @@ public partial class MainWindow : Window
         ArenaTargetBox.ItemsSource = EnvNames;
         ArenaSourceBox.ItemsSource = EnvNames;
         FmvNameBox.ItemsSource = FmvNames;
+        TextureSourceBox.ItemsSource = TextureSources;
+        TextureEnvBox.ItemsSource = EnvNames;
 
         CharTargetBox.SelectedItem = "Taylor";
         CharSourceBox.SelectedItem = "A_Jenkins";
@@ -119,6 +149,8 @@ public partial class MainWindow : Window
         ArenaSourceBox.SelectedItem = "env_01";
         FmvNameBox.SelectedIndex = 0;
         TextFileBox.SelectedIndex = 0;
+        TextureSourceBox.SelectedIndex = 0;
+        TextureEnvBox.SelectedItem = "env_03";
 
         ModsPathText.Text = _modsDir;
         _initializing = false;
@@ -236,8 +268,8 @@ public partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        ModTab.IsEnabled = TextTab.IsEnabled = GraphicsTab.IsEnabled = AudioTab.IsEnabled = !busy;
-        ModsPanel.IsEnabled = TextPanel.IsEnabled = GraphicsPanel.IsEnabled = AudioPanel.IsEnabled = !busy;
+        ModTab.IsEnabled = TextTab.IsEnabled = GraphicsTab.IsEnabled = TexturesTab.IsEnabled = AudioTab.IsEnabled = !busy;
+        ModsPanel.IsEnabled = TextPanel.IsEnabled = GraphicsPanel.IsEnabled = TexturesPanel.IsEnabled = AudioPanel.IsEnabled = !busy;
     }
 
     private static string ShortMessage(string message, int maxLines = 2)
@@ -283,11 +315,13 @@ public partial class MainWindow : Window
         ModsPanel.Visibility = _tab == CreatorTab.Mod ? Visibility.Visible : Visibility.Collapsed;
         TextPanel.Visibility = _tab == CreatorTab.Text ? Visibility.Visible : Visibility.Collapsed;
         GraphicsPanel.Visibility = _tab == CreatorTab.Graphics ? Visibility.Visible : Visibility.Collapsed;
+        TexturesPanel.Visibility = _tab == CreatorTab.Textures ? Visibility.Visible : Visibility.Collapsed;
         AudioPanel.Visibility = _tab == CreatorTab.Audio ? Visibility.Visible : Visibility.Collapsed;
         Height = _tab switch
         {
             CreatorTab.Text => 668,
             CreatorTab.Graphics => 615,
+            CreatorTab.Textures => 770,
             CreatorTab.Audio => 612,
             _ => 600,
         };
@@ -312,6 +346,14 @@ public partial class MainWindow : Window
         if (!IsLoaded) return;
         _tab = CreatorTab.Graphics;
         UpdateTabVisibility();
+    }
+
+    private async void TexturesTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _tab = CreatorTab.Textures;
+        UpdateTabVisibility();
+        await EnsureTexturesLoadedAsync();
     }
 
     private async void AudioTab_Checked(object sender, RoutedEventArgs e)
@@ -584,6 +626,269 @@ public partial class MainWindow : Window
         var mod = _currentMod;
         var result = await RunToolAsync($"Replacing FMV {fmv}...", "fmv-swap", mod, fmv, _selectedFmvFile);
         ShowToolResult(result, result is { Ok: true } ? $"Replaced FMV {fmv}." : "");
+    }
+
+    // ------------------------------------------------------------------ textures tab
+    private string SelectedTextureAsset()
+    {
+        if (TextureSourceBox?.SelectedIndex == 1) return HudTextureAsset;
+        var env = TextureEnvBox?.SelectedItem as string ?? "env_03";
+        return $"Envs/{env}.xbox360";
+    }
+
+    private static TextureItem? PickDefaultTexture(IEnumerable<TextureItem> items, string asset)
+    {
+        var list = items.ToList();
+        if (list.Count == 0) return null;
+        var preferred = asset.Equals(HudTextureAsset, StringComparison.OrdinalIgnoreCase)
+            ? "scorebar_texture" : "board_eclipse_prolg";
+        return list.FirstOrDefault(t => t.Name.Contains(preferred, StringComparison.OrdinalIgnoreCase)) ?? list[0];
+    }
+
+    private async Task EnsureTexturesLoadedAsync()
+    {
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir) || _busy) return;
+        var asset = SelectedTextureAsset();
+        if (string.Equals(_loadedTextureAsset, asset, StringComparison.OrdinalIgnoreCase) && _allTextures.Count > 0)
+            return;
+        await LoadTexturesAsync(asset);
+    }
+
+    private async Task LoadTexturesAsync(string asset)
+    {
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir) || _busy) return;
+        if (_textureCache.TryGetValue(asset, out var cached))
+        {
+            _loadedTextureAsset = asset;
+            _allTextures = cached;
+            ApplyTextureFilter(PickDefaultTexture(cached, asset)?.Name);
+            SetStatus($"Loaded {cached.Count} texture(s) from {asset}.");
+            return;
+        }
+        SetBusy(true);
+        SetStatus($"Loading textures from {asset}...");
+        var result = await _runner.RunAsync("textures", asset);
+        SetBusy(false);
+        if (!result.Ok)
+        {
+            _loadedTextureAsset = null;
+            _allTextures = new List<TextureItem>();
+            TextureList.ItemsSource = null;
+            SelectedTextureText.Text = "No texture selected";
+            SetStatus("Error: " + ShortMessage(result.Message));
+            return;
+        }
+        var items = new List<TextureItem>();
+        foreach (var rawLine in result.StdOut.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            var parts = Regex.Split(line, @"\s{2,}");
+            if (parts.Length < 3) continue;
+            if (!long.TryParse(parts[0], out var size)) continue;
+            var info = parts[1];
+            var name = string.Join("  ", parts.Skip(2));
+            items.Add(new TextureItem(name, info, size));
+        }
+        _textureCache[asset] = items;
+        _loadedTextureAsset = asset;
+        _allTextures = items;
+        if (!string.IsNullOrEmpty(TextureSearchBox.Text))
+        {
+            _initializing = true;
+            TextureSearchBox.Text = "";
+            _initializing = false;
+        }
+        ApplyTextureFilter(PickDefaultTexture(items, asset)?.Name);
+        SetStatus(items.Count > 0
+            ? $"Loaded {items.Count} texture(s) from {asset}."
+            : $"No textures found in {asset}.");
+    }
+
+    private void ApplyTextureFilter(string? preferredName = null, bool autoPick = true)
+    {
+        if (TextureList == null) return;
+        var query = TextureSearchBox?.Text?.Trim().ToLowerInvariant() ?? "";
+        var previous = preferredName ?? (TextureList.SelectedItem as TextureItem)?.Name;
+        var shown = string.IsNullOrEmpty(query)
+            ? _allTextures
+            : _allTextures.Where(t => t.Name.ToLowerInvariant().Contains(query) ||
+                                      t.DisplayName.ToLowerInvariant().Contains(query) ||
+                                      t.Info.ToLowerInvariant().Contains(query)).ToList();
+        TextureList.ItemsSource = shown;
+        TextureItem? pick = null;
+        if (!string.IsNullOrEmpty(previous))
+            pick = shown.FirstOrDefault(t => string.Equals(t.Name, previous, StringComparison.OrdinalIgnoreCase));
+        if (pick == null && autoPick && shown.Count > 0)
+            pick = PickDefaultTexture(shown, SelectedTextureAsset());
+        TextureList.SelectedItem = pick;
+        if (pick != null && TextureList.IsLoaded) TextureList.ScrollIntoView(pick);
+        if (pick == null) SelectedTextureText.Text = shown.Count == 0 ? "No matching textures" : "No texture selected";
+    }
+
+    private async void TextureSourceBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TextureEnvBox != null && TextureSourceBox != null)
+            TextureEnvBox.IsEnabled = TextureSourceBox.SelectedIndex != 1;
+        if (!IsLoaded || _initializing || _runner == null || _busy || _tab != CreatorTab.Textures) return;
+        await LoadTexturesAsync(SelectedTextureAsset());
+    }
+
+    private async void TextureEnvBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _initializing || _runner == null || _busy || _tab != CreatorTab.Textures) return;
+        if (TextureSourceBox?.SelectedIndex == 1) return;
+        await LoadTexturesAsync(SelectedTextureAsset());
+    }
+
+    private void TextureSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_initializing || !IsLoaded) return;
+        ApplyTextureFilter(null, true);
+    }
+
+    private void TextureList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TextureList.SelectedItem is TextureItem item)
+            SelectedTextureText.Text = $"{item.Name}  ({item.Info})";
+        else
+            SelectedTextureText.Text = "No texture selected";
+    }
+
+    private async void ExportTexturePngButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (TextureList.SelectedItem is not TextureItem item)
+        {
+            SetStatus("Select a texture first.");
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export texture as PNG (editing guide)",
+            Filter = "PNG image (*.png)|*.png",
+            FileName = item.DisplayName + ".png",
+            DefaultExt = ".png",
+            AddExtension = true,
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var asset = SelectedTextureAsset();
+        var args = new List<string> { "texture-get", asset, item.Name, dlg.FileName };
+        if (OpaqueGuideCheck.IsChecked == true) args.Add("--opaque");
+        var result = await RunToolAsync($"Exporting {item.DisplayName} as PNG...", args.ToArray());
+        ShowToolResult(result, result is { Ok: true }
+            ? $"Exported PNG: {dlg.FileName}" : "");
+    }
+
+    private async void ExportTextureDdsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (TextureList.SelectedItem is not TextureItem item)
+        {
+            SetStatus("Select a texture first.");
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export raw texture payload as DDS",
+            Filter = "DDS texture (*.dds)|*.dds",
+            FileName = item.DisplayName + ".dds",
+            DefaultExt = ".dds",
+            AddExtension = true,
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var asset = SelectedTextureAsset();
+        var result = await RunToolAsync($"Exporting {item.DisplayName} as DDS...",
+            "texture-get", asset, item.Name, dlg.FileName);
+        ShowToolResult(result, result is { Ok: true }
+            ? $"Exported DDS: {dlg.FileName}" : "");
+    }
+
+    private async void ExportAllTexturesButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "Choose folder for exported texture PNGs",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var asset = SelectedTextureAsset();
+        var args = new List<string> { "texture-export-all", asset, dlg.FolderName };
+        if (OpaqueGuideCheck.IsChecked == true) args.Add("--opaque");
+        var result = await RunToolAsync(
+            $"Exporting all PNG textures from {asset} (this can take a minute)...", args.ToArray());
+        ShowToolResult(result, result is { Ok: true }
+            ? "Bulk export: " + ShortMessage(result.StdOut) : "");
+    }
+
+    private void ChooseTextureFileButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose replacement texture (PNG or DDS)",
+            Filter = "Images (*.png;*.dds)|*.png;*.dds|PNG image (*.png)|*.png|DDS texture (*.dds)|*.dds|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        _selectedTextureFile = dlg.FileName;
+        TextureFileText.Text = "Replacement image: " + Path.GetFileName(dlg.FileName);
+        TextureFileText.ToolTip = dlg.FileName;
+    }
+
+    private async void ReplaceTextureButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        if (TextureList.SelectedItem is not TextureItem item) { SetStatus("Select a texture first."); return; }
+        if (string.IsNullOrWhiteSpace(_selectedTextureFile) || !File.Exists(_selectedTextureFile))
+        {
+            SetStatus("Choose a replacement PNG or DDS file first.");
+            return;
+        }
+        var mod = _currentMod;
+        var asset = SelectedTextureAsset();
+        var args = new List<string> { "texture-set", mod, asset, item.Name, _selectedTextureFile };
+        if (KeepAlphaCheck.IsChecked == true) args.Add("--keep-alpha");
+        var result = await RunToolAsync($"Replacing {item.DisplayName} in '{mod}'...", args.ToArray());
+        ShowToolResult(result, result is { Ok: true }
+            ? $"Replaced {item.DisplayName} in '{mod}'." : "");
+    }
+
+    private async void SwapBoardModelButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        var env = TextureEnvBox.SelectedItem as string ?? "env_03";
+        var mod = _currentMod;
+        var result = await RunToolAsync($"Swapping dartboard model in {env} to trainer board...",
+            "dartboard-model", mod, env, "--source", "trainer");
+        ShowToolResult(result, result is { Ok: true }
+            ? $"Dartboard model, material and textures swapped in {env} (trainer board)." : "");
+    }
+
+    private void ChooseTvLogoButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose TV-channel logo image",
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp|PNG (*.png)|*.png|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        _selectedTvLogoFile = dlg.FileName;
+        TvLogoFileText.Text = "TV logo: " + Path.GetFileName(dlg.FileName);
+        TvLogoFileText.ToolTip = dlg.FileName;
+    }
+
+    private async void SetTvLogoButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        if (string.IsNullOrWhiteSpace(_selectedTvLogoFile) || !File.Exists(_selectedTvLogoFile))
+        {
+            SetStatus("Choose a TV logo image first.");
+            return;
+        }
+        var mod = _currentMod;
+        var result = await RunToolAsync($"Setting TV logo in '{mod}'...",
+            "tv-logo", mod, _selectedTvLogoFile);
+        if (result is { Ok: true })
+        {
+            RefreshMods(mod);
+            ShowToolResult(result, $"TV logo set in '{mod}' (shown top-right during matches).");
+        }
+        else ShowToolResult(result, "");
     }
 
     // ------------------------------------------------------------------ audio tab

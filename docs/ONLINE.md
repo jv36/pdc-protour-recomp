@@ -310,6 +310,13 @@ Components added:
   against the server (login OK, token login OK, wrong password / duplicate name errors) and
   the WPF window renders (screenshot checked). Announce/join UI clicking was not automated;
   the Play path is the same env setup verified in `two34`.
+- **Join-after-host fix (v0.1.2)**: the local host flag (`g_local_is_host`) and pending
+  `g_server_join_port` are now reset when a server lobby is matched, on join-side
+  `XSessionCreate`, and on `XSessionDelete`. Previously a client that hosted a private match
+  and then searched Quick Match kept the host flag, so `NetDll_connect` skipped the relay
+  redirect and the title timed out (`Connected to game 1/1` -> timeout). Log proof:
+  `C:\PDC TEST\logs\pdc_protour_034.log` (old build had `matched lobby 11 ... relay_port=27100`
+  with no `redirecting title peer connect` line; fixed build redirects on the next attempt).
 - **Game files setup + direct ISO boot**: ReXGlue's `--title.game_root` accepts a GDFX disc
   image directly (no extraction needed). Verified: created an xiso from `assets/` with
   `extract-xiso -c assets testassets.iso` and booted

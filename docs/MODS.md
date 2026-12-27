@@ -4,11 +4,12 @@
 Asura assets from stacked VFS overlay folders (`mods/`), the whole asset tree has been
 unpacked and catalogued, and `tools/pdcmod.py` creates and edits mods (CLI + wizard; see
 `docs/MODS_TOOLKIT.md`). Verified on the running game: text edits in the main menu,
-swapping a character model between slots, replacing the dartboard in an arena, and a
-custom between-sets song driven by `mod.json`. The built-in between-sets track ("Chase the
-Sun") is now a default game feature: it plays during set breaks without requiring any mod,
-offline and online. Gameplay/table mods (extra roster slots, new venues) are understood and
-scoped below.
+swapping a character model between slots, replacing the dartboard in an arena (textures and
+model/material swap), custom dartboard/arena/surround/scoreboard texture imports, a custom
+between-sets song driven by `mod.json`, and a top-right TV-channel watermark overlay during
+matches. The built-in between-sets track ("Chase the Sun") is now a default game feature: it
+plays during set breaks without requiring any mod, offline and online. Gameplay/table mods
+(extra roster slots, new venues) are understood and scoped below.
 
 Everything here was derived from our own copy of the game (`default.xex` + assets). No game
 files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/` are ignored.
@@ -138,13 +139,52 @@ same Xbox format if you need a prebuilt tool. Unpacked assets live in `.tools/un
   from the cache log). Each env is a normal Asura archive with embedded textures driven
   by RSCF names and level chunks (`VETC`/`CATC`/`RTTC`/`ITNE`/... reversed IDs);
   `GUIMenu/loadenv1..8.guiBE` are the matching loading screens.
-- **Dartboard**: every arena embeds `\graphics\board\board_eclipse_prolg.tga`,
-  `_nrm.tga`, `_rel.tga` (RSCF textures, raw DDS payloads 5,592,560 / 2,820,108 /
-  2,820,108 bytes) and a `Board_Pro` kind-0/type-10 model resource. `Frontend.xbox360`
+- **Dartboard**: every arena embeds `\graphics\board\board_eclipse_prolg.tga` (DDS
+  2048x2048 DXT5, 5,592,560 bytes), `_nrm.tga`, `_rel.tga` (XPR2, 2,820,108 bytes each) and
+  the board model bundle: `MTRL` (60 B), `HSKN` (skin/skeleton), `HSBB` (bounds), RSCF
+  `Board_Pro` kind-0/type-10 payload (182,350 B) plus the board's 288-byte material entry
+  inside the arena's `MARE` table (entry key `0x3360ddd8` = u32 at offset 16 of the model
+  payload; entry fields reference texture keys `\board\board_eclipse_prolg`,
+  `\board\board_eclipse_prolg_nrm`, `\board\board_eclipse_prolg_rel`). `Frontend.xbox360`
   uses `board_eclipse_frontend.tga` + `Board_Pro_frontend`. `Darts/Board_Trainer.asrBE`
-  holds `board_eclipse_trainer_pro{,_nrm,_rfl}.tga` + `Board_Trainer`, loaded when the
-  venue mode selects the trainer/party board (string `Darts\Board_Trainer.asrBE` at
-  0x820f6874).
+  holds a self-contained trainer board asset (`board_eclipse_trainer_pro{,_nrm,_rfl}.tga` +
+  `MTRL`/`HSKN`/`HSBB`/RSCF `Board_Trainer`/MARE/Material Response Texture/XPR, loaded when
+  the venue mode selects the trainer/party board via `Darts\Board_Trainer.asrBE` at
+  0x820f6874). Swapping `Board_Pro` to the trainer model requires keeping the arena resource
+  name `Board_Pro`, copying the trainer material entry into the arena `MARE` and swapping
+  the board texture resources to the trainer names/payloads. Note the board diffuse
+  `board_eclipse_prolg.tga` is DXT5 with the face colors in RGB while alpha holds the
+  wire/rim/number mask (mostly 0 over the face). Normal image viewers therefore show only
+  the rim; use `texture-get --opaque` / the Textures tab "Opaque RGB guide" option to edit
+  the full RGB face, then import with `texture-set --keep-alpha` ("Keep original alpha
+  mask") so the original alpha blocks are copied back onto the new texture.
+- **Arena textures**: the 8 env files carry their own walls/backdrop/stage textures as RSCF
+  kind-2 resources, most as DDS DXT1/DXT5 (`t=0` with mipmaps or `t=32` single level), e.g.
+  in `Envs/Env_03.xbox360` (default Exhibition): `gr_env_03_stage_01..03.tga` (stage
+  backdrop), `ae_rileybannerandlogos.tga` (banner/logo panels), `gr_env_03_wall_01..04.tga`
+  (arena walls), `gr_env_03_entrance_02.tga`, `gr_env_03_stageside_01.tga`,
+  `gr_env_03_sign_01.tga`, and `\graphics\environments\env_02\gr_env_02_dartsurround_01.tga`
+  (1024x1024 DXT1, the red surround/background behind the dartboard). Texture edits work
+  by replacing a same-size DDS payload in place; custom imports must keep the exact
+  dimensions, fourcc and mip count/size. Normal/illumination/reflection maps stored as
+  `XPR2` are not freely editable yet.
+- **Scoreboard**:
+  - On-screen match HUD: `GUIMenu/Hud.guiBE` RSCF `\graphics\menus\hud\scorebar_texture.tga`
+    (256x256 DXT5, 65,664 B) is the scoreboard sprite sheet used by the
+    `Scoreboard_Standard` UIMP screen (together with `bars_and_frames.dds`); replacing its
+    texture restyles panels/bars while the names, scores, "Sets/Legs" headers and digits are
+    text drawn by the UI. Overlay shapes/positions/labels are in the `UIMP`/`UIAN` UI
+    scripts.
+  - In-arena physical scoreboard: each env also has RSCF model `Scoreboard` (6,948 B),
+    `Digit_Large`/`Digit_Small`, `\graphics\environments\env_02\ae_scores.tga` (512x128
+    DXT5) and `\graphics\environments\env_01\jg_score_01.tga` (256x512 DXT5 scoresheet).
+    These can be overlaid through the same env texture format, though they are not visible
+    in the default Exhibition gameplay camera.
+- **TV-channel watermark**: a mod manifest `"tv_logo": "logo.png"` (or `PDC_TV_LOGO`) is
+  drawn by a host-side click-through layered window over the top-right of the game while a
+  match is active (walk-in lifecycle events start it, dynamic-music reset hides it, and it
+  stays hidden in the frontend/unfocused). It is independent of guest HUD assets (works
+  offline/online; borderless/windowed verified, exclusive fullscreen not tested).
 - **Audio**:
   - `Sounds/StreamingSounds.asrBE` (raw, 41.3 MB) is one `ASTS` chunk with 38 streams:
     23 pro walk-in tracks (`Walkin_<Pro>_<bpm>.wav`, including some pros outside the
@@ -200,6 +240,35 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
    clients in online matches, so both sides play the break track. This bypasses XMA2
    entirely for custom music; `PDC_ONLINE_TEST_PLAY=host0sets` shortens an automated
    match to two single-leg sets for testing.
+5. **Dartboard textures & model**: `pdcmod texture-set` imported a custom 2048x2048 DXT5
+   diffuse (`board_eclipse_prolg.tga`, purple face + yellow "PDC MOD" text) and it rendered
+   in match (`.tools/custom_run/screen_game1.png`, `.tools/showcase_run/screen_game1.png`).
+   `pdcmod dartboard-model 3 --source trainer` swaps the arena `Board_Pro` RSCF payload
+   (keeping the `Board_Pro` resource name), the 288-byte `MARE` material entry, and the
+   three board texture resources to the trainer asset; verified in match
+   (`.tools/model7_sheet.png`: brighter trainer material/textures, no invalid-fetch
+   warnings). Generic board texture swap between arenas/trainer was already verified in
+   proof 3.
+6. **Arena textures**: `texture-set` on `gr_env_03_stage_01.tga` (blue/black "ARENA MOD"
+   checker), `ae_rileybannerandlogos.tga` ("RILEYS"), `gr_env_03_wall_01..04.tga`,
+   `gr_env_03_entrance_02.tga`, and `gr_env_02_dartsurround_01.tga` (green/yellow
+   "SURROUND MOD" checker behind the board) all rendered in match/arena views
+   (`.tools/arena_score_run/` and `.tools/showcase_run/` screenshots). DDS DXT1 and DXT5
+   imports both work; encoding is done by pure-Python `pdc_toolkit/texture.py`.
+7. **Scoreboard HUD texture**: replacing `Hud.guiBE`'s `scorebar_texture.tga` with an
+   orange/blue "SCORE MOD" checker changed the in-match bottom-right scoreboard panels
+   (`.tools/custom_run/screen_game1.png`, `.tools/showcase_run/screen_game1.png`); names,
+   points and headers still render as text on top. The arena `Scoreboard` model and
+   `ae_scores.tga` / `jg_score_01.tga` resources use the same env texture path but are off
+   the default gameplay camera.
+8. **TV-channel watermark**: `pdcmod tv-logo` + `mod.json` `"tv_logo"` showed a transparent
+   red "PDC LIVE / TV CHANNEL LOGO" badge at top-right in walk-on and gameplay screenshots
+   (`.tools/showcase_run/screen_game1.png`), hidden on the main menu
+   (`.tools/showcase_run/screen_menu.png`); logs `mods: tv logo from '...' -> ...`,
+   `MOD TVLOGO: loaded ...`, `MOD TVLOGO: showing top-right watermark during matches`.
+   Implemented in `src/main.cpp` (manifest -> `PDC_TV_LOGO`) and
+   `src/pdc_protour_hooks.cpp` (GDI+ + layered window; `sub_82327F38` lifecycle /
+   `sub_82382AD0` / `sub_82379E08` activate, `sub_8224C960` hides).
 
 ## What is feasible for the roadmap
 
@@ -209,7 +278,10 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 | Reskin/replace a character (model, textures, walk-in, darts, song) | Yes | Override `Chars/<slot>.asrBE`, `<slot>_Walkin.asrBE`, `Darts/<dart>.asrBE`, `Misc/Common.asrBE` name text, `Text/Menu` and DYMC/stream entries. Verified slot swap. |
 | Add a brand-new playable character | Table/hook work | Roster table is 26 fixed slots (18 pro + 8 custom). Options: (a) replace an existing pro/custom slot's assets+name (easy, no code); (b) runtime-hook the roster table/UI to add slots, reusing existing extra assets (`A_Jenkins`, `A_Tabern`) or new model files. `Common.asrBE` `dplr` supplies pro names/stats (70 records) and is itself moddable. |
 | New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
-| Updated dartboard | Yes | Replace the three board DDS payloads (and/or `Board_Pro` model) in env files, `Frontend.xbox360`, or `Darts/Board_Trainer.asrBE`. Verified. |
+| Updated dartboard | Yes | Replace the diffuse DDS (`board_eclipse_prolg.tga`) with a custom PNG/DDS; swap the three board textures between arenas/trainer; `dartboard-model` swaps the `Board_Pro` payload + `MARE` material entry + trainer textures. Bump/lighting maps stored as `XPR2` are not freely editable. Verified. |
+| Arena backdrop / dartboard surround textures | Yes | Replace same-size DDS DXT1/DXT5 RSCF textures inside `Envs/Env_XX.xbox360` (stage, walls, banners, `env_02/gr_env_02_dartsurround_01.tga`, etc.) via `texture-set`. Verified. |
+| Scoreboard | Yes (HUD texture) | `GUIMenu/Hud.guiBE` `scorebar_texture.tga` restyles the match HUD panels; names/values are text/UI scripts (`UIMP`/`UIAN`) and not changed by texture edits. Arena `Scoreboard` model and `ae_scores.tga`/`jg_score_01.tga` can be overlaid the same way. Verified HUD texture. |
+| TV channel logo (top-right, matches) | Yes (host overlay) | Mod manifest `"tv_logo"` / `PDC_TV_LOGO` draws a PNG/JPG/BMP watermark in a click-through layered window during matches/walk-ons (hidden in menus); works offline and online, borderless/windowed. Verified. |
 | New walkout songs | Partly | `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable; swapping an existing XMA2 track/entry works entirely with asset edits. Truly new audio needs an XMA2 encoder (Xbox tool) because the title decodes XMA2. Custom slots 1-8 already exist. |
 | Between-sets song | Built-in | Built-in default track ("Chase the Sun", `chasethesun.wav` next to the exe/payload) with no mod needed; a mod/env can still override it. Hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues, and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (48 kHz stereo) into the 6-channel float output frame during the break. The next set's first scored dart (`sub_82382AD0`) stops it. Works offline and in online matches. See proof of concept 4. |
 | New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
@@ -228,6 +300,19 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
   (roster/env tables) is not in the assets tree, so table edits require runtime writes in
   hooks (`WriteBe32` helpers already exist in `pdc_protour_hooks.cpp`) or a mod manifest
   consumed by new hooks.
+- Texture edits: DDS DXT1/DXT5 payloads are editable/importable at the exact same dimensions,
+  fourcc and mip count/size; `XPR2` textures (board normal/reflection, many normal maps) can
+  only be copied from existing resources, not authored yet. The pure-Python DXT encoder is
+  slow on 2048x2048 diffuse maps (~1-2 minutes for the 12-mip board); importing a
+  pre-encoded DDS is instant. Arena/character material changes use the same resource system.
+- Dartboard model: swapping to the existing trainer board works by replacing the `Board_Pro`
+  RSCF payload (name preserved), its `MARE` material entry and the three board texture
+  resources. Importing arbitrary custom 3D meshes would need a converter for the Asura
+  model/skin/MARE format (not implemented); the trainer swap is the verified model change.
+- TV watermark is a separate topmost click-through window owned by the game process, not
+  guest-rendered HUD; it was verified in borderless fullscreen and shows in desktop/screen
+  captures (PrintWindow of the game window alone skips layered windows). Exclusive fullscreen
+  was not tested and may hide it. It is client-side only (not synced online).
 
 ## Mod creator toolkit
 
@@ -238,12 +323,18 @@ python tools\pdcmod.py new my-mod
 python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
 python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
+python tools\pdcmod.py dartboard-model my-mod 3 --source trainer
+python tools\pdcmod.py texture-set my-mod Envs/Env_03.xbox360 \graphics\board\board_eclipse_prolg.tga board.png
+python tools\pdcmod.py texture-set my-mod GUIMenu/Hud.guiBE \graphics\menus\hud\scorebar_texture.tga scorebar.png
+python tools\pdcmod.py tv-logo my-mod logo.png
 python tools\pdcmod.py song-setbreak my-mod setbreak.wav
 ```
 
-It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/ASTS/RSCF
-editors, mod zip pack/install and an interactive `wizard`; `launcher/PDCModCreator` is a
-launcher-styled WPF UI over the same toolkit. Full command reference and limits:
+It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/ASTS/RSCF/
+texture editors, mod zip pack/install and an interactive `wizard`; `launcher/PDCModCreator`
+is a launcher-styled WPF UI over the same toolkit (including a **Textures** tab to browse
+and export existing textures as PNG editing guides, import replacements, swap the dartboard
+model/material and set the TV logo). Full command reference and limits:
 `docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)
@@ -253,6 +344,9 @@ launcher-styled WPF UI over the same toolkit. Full command reference and limits:
   (505 Asura containers, `.tools/unpacked_manifest.json`).
 - `.tools/parse_asts.py`, `.tools/parse_hxtx.py`, `.tools/parse_gmsnd.py`,
   `.tools/make_board_mod.py` - format probes and the dartboard-overlay builder.
+- `.tools/probe_arena_assets.py`, `.tools/asura_edit.py`, `.tools/dxt5_np.py`,
+  `.tools/contact_sheet.py`, `.tools/seq_cap_screen.ps1` - asset/texture probes, resizable
+  Asura edits and desktop screen capture for the watermark tests.
 - `.tools/image.bin` from `PDC_DUMP_IMAGE` plus pointer/table scans in `.tools/*.py`.
 - Rebuild: `cmake --build --preset win-amd64-release` with LLVM, CMake/Ninja and
   `.tools/rexglue-sdk-0.15.0/win-amd64/bin` on `PATH`.
