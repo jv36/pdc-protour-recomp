@@ -1816,6 +1816,9 @@ void HandleXgiSessionCreate(u8* base, u32 buffer_ptr) {
   const u32 nonce_ptr = ReadBe32(base, buffer_ptr + 24);
   const bool host = (flags & 1) != 0;
   if (!host || info_ptr < 0x10000) {
+    // Join-side XSessionCreate (or invalid host info): this process is a guest now, so the
+    // NetDll_connect relay redirect must not be skipped because this process hosted earlier.
+    g_local_is_host = false;
     return;
   }
   // Build a plausible host XSESSION_INFO: XNKID, XNADDR (loopback: on one machine both
@@ -1864,6 +1867,7 @@ void HandleXgiSessionCreate(u8* base, u32 buffer_ptr) {
               HexDump(base, info_ptr, 60));
   WriteLiveHostSession(info, PlayerXuid(), PlayerName());
   g_local_is_host = true;
+  g_server_join_port.store(0);
   EnsureDiscoveryThread();
   {
     std::lock_guard<std::mutex> lk(g_disc_mutex);
@@ -1900,6 +1904,8 @@ void HandleXgiSessionDelete(u8* base, u32 buffer_ptr) {
   if (buffer_ptr < 0x10000) {
     return;
   }
+  g_local_is_host = false;
+  g_server_join_port.store(0);
   {
     std::lock_guard<std::mutex> lk(g_disc_mutex);
     g_host_announce = false;
@@ -2027,6 +2033,7 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
         host_xuid = pxuid;
         host_name = hname.empty() ? "Host" : hname;
         g_server_join_port.store(static_cast<u32>(relay_port));
+        g_local_is_host = false;  // this process is joining as a guest, even if it hosted earlier
         source = "server";
         REXLOG_INFO("ONLINE SRV: matched lobby {} host='{}' relay_port={}", JsonGetInt(resp, "lobby_id", 0),
                     host_name, relay_port);
