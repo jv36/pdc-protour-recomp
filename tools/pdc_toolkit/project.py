@@ -500,6 +500,70 @@ def export_texture(ctx: GameContext, asset: str, name: str, output: str) -> str:
     return str(out)
 
 
+def _texture_output_rel(name: str, ext: str) -> str:
+    rel = _norm_rel(name)
+    parts = [p for p in rel.split("\\") if p and p not in (".", "..")]
+    if not parts:
+        parts = ["texture"]
+    last = parts[-1]
+    dot = last.rfind(".")
+    if dot > 0:
+        last = last[:dot] + ext
+    else:
+        last += ext
+    parts[-1] = last
+    return "/".join(parts)
+
+
+def export_all_textures(ctx: GameContext, asset: str, output_dir: str,
+                        filter_text: str = "", as_dds: bool = False
+                        ) -> tuple[int, int, list[str], str]:
+    """Bulk-export every DDS texture resource in an asset (PNG by default).
+
+    Returns (exported, skipped_non_dds, errors, output_dir).
+    """
+    rel = ctx.asset_rel(asset)
+    data = ctx.read_asset_raw(rel)
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    needle = filter_text.lower()
+    ext = ".dds" if as_dds else ".png"
+    exported = 0
+    skipped = 0
+    errors: list[str] = []
+    used: set[str] = set()
+    for ref in asura.iter_rscf_resources(data):
+        if ref.kind != 2:
+            continue
+        if needle and needle not in ref.name.lower():
+            continue
+        payload = data[ref.data_offset:ref.data_offset + ref.data_size]
+        if payload[:4] != b"DDS ":
+            skipped += 1
+            continue
+        try:
+            if as_dds:
+                blob = payload
+            else:
+                w, h, rgba = texture.decode_dds_to_rgba(payload)
+                blob = texture.encode_png_rgba(w, h, rgba)
+            out_rel = _texture_output_rel(ref.name, ext)
+            base_rel = out_rel
+            n = 2
+            while out_rel.lower() in used:
+                dot = base_rel.rfind(".")
+                out_rel = (base_rel[:dot] + f"_{n}" + base_rel[dot:]) if dot > 0 else f"{base_rel}_{n}"
+                n += 1
+            used.add(out_rel.lower())
+            dest = out_dir.joinpath(*out_rel.split("/"))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob)
+            exported += 1
+        except Exception as exc:  # keep going; report per-texture failures
+            errors.append(f"{ref.name}: {exc}")
+    return exported, skipped, errors, str(out_dir)
+
+
 def set_texture(ctx: GameContext, mod: str, asset: str, name: str, image_path: str) -> str:
     rel = ctx.asset_rel(asset)
     data = bytearray(ctx.read_mod_or_asset_raw(mod, rel))

@@ -463,6 +463,9 @@
                                     Style="{StaticResource BaseButton}" Height="30" FontSize="11"
                                     Click="ExportTextureDdsButton_Click"/>
                         </Grid>
+                        <Button x:Name="ExportAllTexturesButton" Content="Export all PNGs in this asset to folder&#x2026;"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="11" Margin="0,0,0,5"
+                                Click="ExportAllTexturesButton_Click"/>
                         <Grid Margin="0,0,0,3">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>

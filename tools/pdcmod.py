@@ -243,6 +243,17 @@ def cmd_texture_get(ctx: GameContext, args) -> int:
     return 0
 
 
+def cmd_texture_export_all(ctx: GameContext, args) -> int:
+    exported, skipped, errors, out_dir = project.export_all_textures(
+        ctx, args.asset, args.output_dir, args.filter or "", as_dds=args.dds)
+    kind = "DDS" if args.dds else "PNG"
+    print(f"exported {exported} {kind} file(s), skipped {skipped} non-DDS texture(s), "
+          f"failed {len(errors)} -> {out_dir}")
+    for err in errors:
+        print(f"  failed: {err}")
+    return 0 if not errors or exported > 0 else 2
+
+
 def cmd_texture_set(ctx: GameContext, args) -> int:
     print(f"importing {args.image} -> {args.name} ...", flush=True)
     rel = project.set_texture(ctx, args.mod, args.asset, args.name, args.image)
@@ -483,6 +494,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", help="RSCF texture name (e.g. \\\\graphics\\\\board\\\\board_eclipse_prolg.tga)")
     p.add_argument("output", help="output .dds or .png file")
     p.set_defaults(func=cmd_texture_get)
+
+    p = sub.add_parser("texture-export-all",
+                       help="bulk-export every DDS texture in an asset as PNG files (or raw DDS)")
+    p.add_argument("asset")
+    p.add_argument("output_dir")
+    p.add_argument("filter", nargs="?", default="", help="optional substring filter on texture name")
+    p.add_argument("--dds", action="store_true", help="export raw DDS payloads instead of PNG")
+    p.set_defaults(func=cmd_texture_export_all)
 
     p = sub.add_parser("texture-set", help="replace a texture resource in a mod from PNG or DDS")
     p.add_argument("mod")

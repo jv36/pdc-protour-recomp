@@ -96,6 +96,7 @@ python tools\pdcmod.py wizard
 | `dartboard-model MOD ENV [--source trainer]` | Swap the arena dartboard model/material/textures to the trainer board bundle, keeping the arena resource name `Board_Pro` (RSCF payload + `MARE` material entry + trainer texture resources). Currently supports `trainer` only; custom mesh import needs an Asura model converter. |
 | `textures ASSET [FILTER]` | List RSCF kind-2 texture resources inside a game asset (env, GUI, character) with DDS size/format/mips or `XPR2` marker. |
 | `texture-get ASSET NAME OUT` | Export a texture resource. `OUT.dds` writes the raw payload (any format); `OUT.png` decodes DDS DXT1/DXT5 to 8-bit RGBA PNG. |
+| `texture-export-all ASSET OUT_DIR [FILTER] [--dds]` | Bulk-export every DDS DXT1/DXT5 texture in an asset as PNG files (mirroring the texture folder layout; `--dds` writes raw DDS). `FILTER` limits by name substring; XPR2/unsupported textures are skipped/reported. |
 | `texture-set MOD ASSET NAME IMAGE` | Replace a texture resource in a mod from a PNG (8-bit non-interlaced RGB/RGBA) or DDS (DXT1/DXT5). The target must be a DDS texture with the same dimensions/format/mip count; `XPR2` maps are read-only. Works on env files and `GUIMenu/Hud.guiBE` (scorebar). |
 | `tv-logo MOD IMAGE` | Copy a PNG/JPG/BMP watermark into the mod (`tv_logo.<ext>`) and set `"tv_logo"` in `mod.json`; shown at top-right during walk-ons/matches (hidden in menus). |
 | `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
@@ -170,9 +171,10 @@ Tabs:
   swap (optional loading screen), FMV replacement (`.bik` picker).
 - **Textures** — browse textures in the selected arena env (`env_01..08`) or the match HUD
   (`GUIMenu/Hud.guiBE`) with search; select a texture and **Export PNG** (editing guide) or
-  **Export raw DDS**; choose a PNG/DDS and **Replace** it in the selected mod; **Swap
-  dartboard model + material** (`dartboard-model`, trainer board); and **Set TV logo**
-  (`tv-logo`, top-right watermark during matches).
+  **Export raw DDS**; **Export all PNGs in this asset to folder** for a bulk editing guide
+  (mirrors the texture subfolders, skips XPR2); choose a PNG/DDS and **Replace** it in the
+  selected mod; **Swap dartboard model + material** (`dartboard-model`, trainer board); and
+  **Set TV logo** (`tv-logo`, top-right watermark during matches).
 - **Audio** — list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
   the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
@@ -219,7 +221,9 @@ reports errors from the toolkit in the footer.
 - Mod Creator **Textures** tab (built Release exe): loads the env texture list, exports the
   selected texture as PNG (`.tools/ui_export_board.png`, 2,560,822 bytes for the 2048x2048
   board) and imports a PNG replacement into the selected mod (tested via UI automation;
-  status `Replaced gr_env_03_stage_01.tga in 'ui_tex'.`).
+  status `Replaced gr_env_03_stage_01.tga in 'ui_tex'.`). **Export all PNGs in this asset**
+  wrote 111 nested PNGs from `Envs/Env_03.xbox360` in ~21 s (`texture-export-all`: 59 XPR2
+  skipped, 3 cubemap/unsupported DDS reported); `GUIMenu/Hud.guiBE` exported 13 PNGs in ~2 s.
 - `song-swap` / `ASTS` round-trip is byte-identical when unchanged.
 
 ## Limits / next iterations

@@ -800,6 +800,21 @@ public partial class MainWindow : Window
             ? $"Exported DDS: {dlg.FileName}" : "");
     }
 
+    private async void ExportAllTexturesButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "Choose folder for exported texture PNGs",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var asset = SelectedTextureAsset();
+        var result = await RunToolAsync(
+            $"Exporting all PNG textures from {asset} (this can take a minute)...",
+            "texture-export-all", asset, dlg.FolderName);
+        ShowToolResult(result, result is { Ok: true }
+            ? "Bulk export: " + ShortMessage(result.StdOut) : "");
+    }
+
     private void ChooseTextureFileButton_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
