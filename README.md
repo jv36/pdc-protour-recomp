@@ -31,6 +31,10 @@ For now, fully working:
   see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`); plus a launcher-styled **Mod Creator** WPF UI
   (`launcher/PDCModCreator`) wrapping the toolkit (text, character/dartboard/arena/FMV swaps,
   walkout song swaps, between-sets song)
+- texture & overlay modding: Mod Creator **Textures** tab and `pdcmod` texture commands
+  (browse/export existing textures as opaque PNG guides, bulk PNG export, import PNG/DDS with
+  optional DXT5 alpha-mask preservation, dartboard model/material swap) plus a client-side
+  top-right **TV channel logo** overlay (`"tv_logo"` in `mod.json`) shown during matches
 - built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
   automatically on set breaks offline and online, with mod/env overrides still supported)
 
@@ -199,7 +203,7 @@ Real Xbox controllers also work through the SDL3 and XInput HID drivers.
 
 ## Launcher, online play and release package
 
-The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.1-win64.zip`,
+The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.2-win64.zip`,
 ~127 MB). It contains **no game data**: `PDCLauncher.exe`, `PDCModCreator.exe`, the recompiled
 game runtime (`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs + `extract-xiso`), the bundled
 `payload\chasethesun.wav` between-sets track and the mod toolkit under `tools\`. You still
