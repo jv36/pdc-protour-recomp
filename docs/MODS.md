@@ -1,0 +1,258 @@
+# Asset and gameplay mods - research notes (branch `mods`)
+
+**Status: modding foundation + toolkit are in place.** The game loads raw, uncompressed
+Asura assets from stacked VFS overlay folders (`mods/`), the whole asset tree has been
+unpacked and catalogued, and `tools/pdcmod.py` creates and edits mods (CLI + wizard; see
+`docs/MODS_TOOLKIT.md`). Verified on the running game: text edits in the main menu,
+swapping a character model between slots, replacing the dartboard in an arena, and a
+custom between-sets song driven by `mod.json`. The built-in between-sets track ("Chase the
+Sun") is now a default game feature: it plays during set breaks without requiring any mod,
+offline and online. Gameplay/table mods (extra roster slots, new venues) are understood and
+scoped below.
+
+Everything here was derived from our own copy of the game (`default.xex` + assets). No game
+files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/` are ignored.
+
+## Mod loader (implemented)
+
+`src/main.cpp` stacks each enabled mod as a VFS overlay on the game partition
+(`\Device\Harddisk0\Partition1`) after `title.Load()` and before guest code launches.
+
+- Default mods root: `<game root>/../mods` (i.e. `<install dir>/mods` when the game is
+  launched with `--title.game_root=assets`, or `<repo>/mods` in development).
+  `PDC_MODS_DIR` overrides it.
+- Each subfolder is one mod and mirrors the game data tree, e.g.
+  `mods/my-text/Text/Menu/Menu_En.asrBE`. Folders starting with `.` or `_` are skipped.
+- Optional `mods/active.txt`: one mod folder per line (`#` comments allowed), **first line
+  wins** when several mods replace the same file. Without it, every subfolder is enabled in
+  alphabetical order (also first wins).
+- Mod files can be unpacked raw Asura containers. The title checks the XCTD magic
+  (`0x0FF512ED`) while reading an asset and skips decompression when it is absent
+  (`sub_823D0378`); all overlays below were tested as raw files.
+- The engine's asset cache (`cache:\$cache$`, mapped to `user/utility_drive/$cache$`) keys
+  entries by a content/path hash, so a changed overlay automatically produces a new cache
+  entry. No cache clearing was needed between the tests.
+- `PDC_DUMP_IMAGE=<file>` dumps the loaded 0x82000000-0x828E0000 XEX image (9,306,112 bytes)
+  for offline table/string analysis. It is a diagnostic-only hook.
+- A mod's `mod.json` can set `"set_break_song": "audio/setbreak.wav"` (written by
+  `pdcmod song-setbreak`) to override the built-in between-sets song. The loader resolves
+  it relative to the first active mod that declares it and exports `PDC_SET_BREAK_SONG`
+  before guest launch. An existing `PDC_SET_BREAK_SONG` environment variable wins (the old
+  `PDC_180_SONG` env var and `"180_song"` manifest key are still accepted as aliases).
+- Built-in between-sets song: when no env or mod override is present, the game looks for
+  `chasethesun.wav` next to the executable (bundled in the release's `payload\` and copied
+  to the install root by the launcher), in `audio\`, or under the game/assets tree/current
+  working directory. If found, it is used automatically with no `mods/` folder required.
+  Log line on startup: `MOD SETBREAK: using built-in between-sets song -> ...`.
+- Log line on startup: `mods: enabled '<name>' (<path>)` (plus
+  `mods: set-break song from ...`).
+
+All runtime overrides stay optional: with no `mods/` folder the game behaves like `main`.
+
+## File formats and unpacking
+
+`assets/` has 524 files (~1.5 GB); 490 are XCTD-compressed (`0x0FF512ED`), and 34 are
+already raw/other formats (17 raw Asura resources, Bink FMVs, XEX, PIRS/system files, DDS).
+Decompressed output is ~2.83 GB, and 505 files are Asura containers (all start with
+`Asura   ` and parse cleanly to EOF).
+
+### XCTD (`0x0FF512ED`, `XMemDecompressSegmentTD`)
+
+16-byte big-endian header: magic, u16 version (1), u16 reserved, u32 crc/hash, u32 flags:
+
+- `Segments = (flags >> 6) & 0xffff`
+- `BitsPerSize = [20,32,0,0][(flags >> 22) & 3]`
+- `CompressedBlockSize = 0x8000 << ((flags >> 4) & 3)` (the slot stride, usually 0x20000)
+- `WindowSize = 1 << ((flags & 0xf) + 0xf)` (0x20000 in every file seen)
+
+After the header is a packed table of `Segments` uncompressed segment sizes: 32-bit BE
+directly when `BitsPerSize == 32`; otherwise 20-bit values packed into 32-bit words
+(5 words per 8 segments; state machine from QuickBMS `unxmemlzx`). Note the 20-bit path is
+unusual: a value landing at `bits == 0` yields the remaining 20 bits of the previous word
+and clears the carry; a naïve C shift by 32 is UB and silently drops every 8th size.
+
+Segment data starts at offset 16 + table size, and each segment lives in a fixed
+`CompressedBlockSize` slot (segment 0 shares its slot with header+table; the last slot is
+cut at EOF). Each segment is a sequence of chunks:
+
+- 2-byte BE source length (or `0xFF` + u16 BE dest length + u16 BE source length)
+- default dest length is 0x8000
+- concatenating the chunk bodies gives one plain LZX stream (window from flags,
+  `reset_interval = 0`); odd raw files with 0 segments (flags `0x22`, e.g.
+  `Hair_Male_00.asrBE`, `GUIAudio.asrBE`) simply store the Asura payload after the
+  16-byte header.
+
+Our local `.tools/xctd.exe` (source `.tools/xctd.cpp` + libmspack `lzxd`) decodes all 490
+files; `xbdecompress.exe`, QuickBMS and OpenAssetTools' XMem decompressor implement the
+same Xbox format if you need a prebuilt tool. Unpacked assets live in `.tools/unpacked/`.
+
+### Asura containers
+
+- Outer file: `Asura   ` + chunks. Chunk header = 4-byte on-disk ID, u32 BE size
+  (including header), u32 major, u32 minor. IDs appear byte-reversed on disk
+  (`LFSR` = `RSFL`, `FCSR` = `RSCF`, `TXTH` = `HTXT`, ...). Body spans `size - 16` bytes.
+- `RSFL`: u32 count; entries are NUL-terminated NUL-padded-to-4 names, then three **LE**
+  u32s: offset, size, flags. The target file offset is `offset + rsfl_chunk_size`; it
+  points at a run of whole chunks belonging to that resource.
+- `RSCF`: kind, type, data size, aligned name, data. kind 0 = internal resource
+  (e.g. type 10 = gameplay/object data), kind 2/3 = texture/sound; texture `.tga` names
+  often contain raw `DDS ` payloads.
+- `HTXT`: localized text table. `u32 count, dummy, byte_size`; entries are
+  `{u32 id, u32 char_count, UTF-16BE chars, pad to 4}`; trailing key list has one
+  NUL-terminated ASCII key per entry. `id = hash31(lowercase(key))` where backslashes
+  become `/` and `h = h*31 + c` (the engine's general filename/key hash, `sub_82174648`).
+  This lets you edit any localized string in `Text/Menu/Menu_*.asrBE` in place (same
+  length is simplest; the table has no separate checksum).
+- `ASTS` (`Sounds/*.asrBE`, `GmSnd.enBE`): u32 count; entries are `{AString4 name,
+  u8 dummy, u32 BE size, u32 BE file offset}` (each string aligned to 4); followed by the
+  raw WAV payloads. All streaming/foley/speech WAVs are Xbox XMA2 (`fmt` tag 0x0166,
+  2 ch, 48 kHz, WAVE fmt + seek + data chunks).
+
+### Asset areas relevant to the requested mods
+
+- **Strings/UI**: `Text/Menu/Menu_{En,Fr,Ge,Sp,It,Du}.asrBE` (raw HTXT, already uncompressed
+  on disc), `GUIMenu/Front_End.guiBE` (UI screens `UIMP`, 21.6 MB unpacked; names such as
+  `FE_player_select*`, `FE_main_menu`, `FE_exhibitio*`), `main.guiBE`, `Hud.guiBE`, etc.
+- **Characters**: `Chars/<name>.asrBE` (models/textures; ~18-84 MB) and
+  `Chars/<name>_Walkin.asrBE` (walkout animation chunks, e.g. `HCAN`
+  `PMR_WalkOn_Celebrate_01`). The game builds paths from the XEX format strings
+  `Chars\%s.%s`, `Chars\%s_Walkin.%s`, `Darts\%s.%s` (0x820f6818/24/38). `Darts/` holds
+  173 dart/board assets (`Phil_Taylor`, `Raymond_Van`, `Custom_Dart_01..30`, flights,
+  shafts, `Board_Trainer`).
+- **Roster tables** (in `default.xex`): a 26-pointer name array at `0x826a54d0`
+  (0x826a54d0..0x826a5534): 18 playable pros + 8 custom slots (`Cust_Fem_00..01`,
+  `Cust_Man_00..05`), sorted alphabetically: A_Hamilton, A_Lewis, C_LLoyd, C_Osborne,
+  [customs], D_Priestley, G_Anderson, J_Klaasen, J_Wade, K_Painter, M_King, P_Manley,
+  R_Baxter, R_Thornton, S_Whitlock, Taylor, Tjenkins, vanderbarn, W_Mardle.
+  `sub_82324018` loops over these 26 entries to hash/match the requested character and
+  load its model, walk-in animation, dart and related assets. Extra model/walk-in assets
+  exist outside the playable table (e.g. `A_Jenkins`, `A_Tabern`), and `Russ_Bray` /
+  `B_Spendley` are loaded explicitly for referee/MC roles.
+  `Misc/Common.asrBE` is the raw-loaded profile/defaults database: `dplr` has 70 pro
+  records (UTF-16 first/last/nickname + stats/attributes), `dtrn` has 7 tournament
+  definitions (name/venue key hashes, rounds, prize values), plus `dchk`, `dcom`, `dcus`.
+- **Arenas**: 8 `Envs/env_0*.xbox360` (50-69 MB unpacked) + `Frontend.xbox360`. The XEX has
+  an 8-entry path table at `0x826a53b0`: `[env_03, env_07, env_02, env_06, env_05, env_01,
+  env_04, env_08]`, indexed by a world/venue byte (`sub_82361ba0`, `sub_823530f0`,
+  `sub_8236b200`). Default Exhibition currently loads `Envs/env_03.xbox360` (verified
+  from the cache log). Each env is a normal Asura archive with embedded textures driven
+  by RSCF names and level chunks (`VETC`/`CATC`/`RTTC`/`ITNE`/... reversed IDs);
+  `GUIMenu/loadenv1..8.guiBE` are the matching loading screens.
+- **Dartboard**: every arena embeds `\graphics\board\board_eclipse_prolg.tga`,
+  `_nrm.tga`, `_rel.tga` (RSCF textures, raw DDS payloads 5,592,560 / 2,820,108 /
+  2,820,108 bytes) and a `Board_Pro` kind-0/type-10 model resource. `Frontend.xbox360`
+  uses `board_eclipse_frontend.tga` + `Board_Pro_frontend`. `Darts/Board_Trainer.asrBE`
+  holds `board_eclipse_trainer_pro{,_nrm,_rfl}.tga` + `Board_Trainer`, loaded when the
+  venue mode selects the trainer/party board (string `Darts\Board_Trainer.asrBE` at
+  0x820f6874).
+- **Audio**:
+  - `Sounds/StreamingSounds.asrBE` (raw, 41.3 MB) is one `ASTS` chunk with 38 streams:
+    23 pro walk-in tracks (`Walkin_<Pro>_<bpm>.wav`, including some pros outside the
+    playable roster), 8 custom walk-in slots (`Walkin_Custom01..08_*.wav`),
+    `WalkinMusic.wav`, and 6 title/UI/stats/ambience/crowd helpers.
+  - `Sounds/GmSnd.asrBE` (4 MB unpacked) has 87 embedded XMA2 SFX RSCF chunks
+    (crowd reactions, dart impacts, party popups, win/lose jingles, UI, heartbeat) and
+    the sound-event scripts: `SDMX` (7 mix snapshots: Master/Crowd/Commentary/Walkin/
+    Music/...), `DYMC` (dynamic music: track names + file paths + DMT ids, including all
+    `DMT_Walkin_*` mappings used per character and `DMT_Walkin_Stop`), `SDSM`, `SDEV`,
+    and `DLEV` (3058 dialogue events).
+  - `Sounds/GmSnd.enBE` (171 MB raw) has speaker/line metadata (`DLET`/`DLLT`/`DLLN`) and
+    an `ASTS` bank with 4320 XMA2 speech clips (commentary/referee/MC, including 10 files
+    with `180` in their names, e.g. `bs_s_180.wav`, `rb_s_180.wav`, `TE_180_*.wav`).
+  - No shipped music track exists for 180s or set breaks; 180 is commentary + crowd
+    reactions only. The dynamic-music trace (`DMT_*` triggers) shows `DMT_Walkin_<pro>`
+    and `DMT_Walkin_Stop` at match start, then no music event across set breaks (only the
+    walk-off/return cutscene, crowd/commentary and SFX).
+- **FMVs**: `FMV/*.bik` are Bink 1 videos; boot logos are `OG_logo`, `PDC_logo`, `redoubt`
+  (already skipped when `PDC_SKIP_INTRO` is set). Replacing `.bik` files is a straightforward
+  asset swap if you have a Bink encoder; the engine only needs the filename.
+- **Misc**: `Graphics/Beams.asrBE`, `Graphics/buttons.asrBE`, `Fonts/Fonts.asrBE`.
+
+## Verified proofs of concept (raw asset overlays)
+
+All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay.
+
+1. **Text**: replacing `Text/Menu/Menu_En.asrBE` with the unpacked raw file and changing
+   `Exhibition` -> `MODTESTING` makes the main menu label show `MODTESTING` (screenshot
+   `.tools/playmodtest2/cap_020,0s.png`). Default `mods/` discovery was re-verified with
+   `mods/demo-text/Text/Menu/Menu_En.asrBE`.
+2. **Character slot swap**: placing C_LLoyd's unpacked `C_LLoyd.asrBE` at
+   `mods/.../Chars/Taylor.asrBE` loads in match without errors: Taylor's slot renders the
+   C_LLoyd model/walkout (scoreboard still says Taylor) - `.tools/modchar/g_059,1s.png`.
+   The loader resolves character assets by file path and does not require matching
+   internal model names.
+3. **Dartboard swap**: copying the three `Board_Trainer` texture payloads (same byte sizes)
+   over `board_eclipse_prolg{,_nrm,_rel}.tga` inside `Envs/env_03.xbox360` and overlaying
+   the raw env file changes the in-arena board to the practice/trainer look
+   (`.tools/modboard3/g_057,1s.png`; baseline `.tools/modchar/g_059,1s.png`).
+4. **Between-sets song (built-in feature)**: `pdc_protour_hooks.cpp` contains a host-side
+   music player with a built-in default track (`chasethesun.wav`, shipped next to the
+   game executable in the release payload). `PDC_SET_BREAK_SONG=<pcm wav>` (or `mod.json`'s
+   `"set_break_song"` via `pdcmod song-setbreak`) overrides the built-in track. Any
+   8/16-bit PCM or 32-bit float WAV (resampled to 48 kHz stereo) is mixed into the
+   title's own audio frames in a `__imp__XAudioSubmitRenderDriverFrame` hook. The
+   set/match evaluator (`sub_82379E08`) notices when a player's set count increases; if
+   the match is not over, the song starts from the beginning for the break. It stops when
+   the next set's first dart is scored (`sub_82382AD0`), when it reaches EOF, or on a
+   dynamic-music reset (`sub_8224C960`). Verified via `mod.json` and in an online match:
+   log shows `MOD SETBREAK: loaded ...`, `playing ...` after the set win and
+   `stopped after N frames (next set)` on the following set. The same hooks run on both
+   clients in online matches, so both sides play the break track. This bypasses XMA2
+   entirely for custom music; `PDC_ONLINE_TEST_PLAY=host0sets` shortens an automated
+   match to two single-leg sets for testing.
+
+## What is feasible for the roadmap
+
+| Goal | Asset-only | Notes / next step |
+|---|---|---|
+| Text / menu labels / dialogue text | Yes | Edit raw HTXT (keys hashed with `hash31`); keys and English text parsed (`Menu_En`: 1234 entries). |
+| Reskin/replace a character (model, textures, walk-in, darts, song) | Yes | Override `Chars/<slot>.asrBE`, `<slot>_Walkin.asrBE`, `Darts/<dart>.asrBE`, `Misc/Common.asrBE` name text, `Text/Menu` and DYMC/stream entries. Verified slot swap. |
+| Add a brand-new playable character | Table/hook work | Roster table is 26 fixed slots (18 pro + 8 custom). Options: (a) replace an existing pro/custom slot's assets+name (easy, no code); (b) runtime-hook the roster table/UI to add slots, reusing existing extra assets (`A_Jenkins`, `A_Tabern`) or new model files. `Common.asrBE` `dplr` supplies pro names/stats (70 records) and is itself moddable. |
+| New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
+| Updated dartboard | Yes | Replace the three board DDS payloads (and/or `Board_Pro` model) in env files, `Frontend.xbox360`, or `Darts/Board_Trainer.asrBE`. Verified. |
+| New walkout songs | Partly | `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable; swapping an existing XMA2 track/entry works entirely with asset edits. Truly new audio needs an XMA2 encoder (Xbox tool) because the title decodes XMA2. Custom slots 1-8 already exist. |
+| Between-sets song | Built-in | Built-in default track ("Chase the Sun", `chasethesun.wav` next to the exe/payload) with no mod needed; a mod/env can still override it. Hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues, and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (48 kHz stereo) into the 6-channel float output frame during the break. The next set's first scored dart (`sub_82382AD0`) stops it. Works offline and in online matches. See proof of concept 4. |
+| New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
+
+### Caveats / open questions
+
+- Mod files are raw Asura assets, so env/character mods are large on disk (e.g. raw
+  `env_03.xbox360` is 58.9 MB vs 20.9 MB compressed). Recompressing XCTD would need an
+  encoder (not required by the title, only for distribution size).
+- Native UI uses localized key hashes (not strings) in GUI scripts; changing labels through
+  `Text/Menu` HTXT is reliable. Adding new UI rows/pages requires editing `UIMP`/UI resources
+  or hooking the list builders.
+- The cache directory accumulates content-hashed copies after repeated mod edits; safe to
+  delete between runs.
+- Current VFS overlay runs before `title.Launch()` but after `title.Load()`; XEX image data
+  (roster/env tables) is not in the assets tree, so table edits require runtime writes in
+  hooks (`WriteBe32` helpers already exist in `pdc_protour_hooks.cpp`) or a mod manifest
+  consumed by new hooks.
+
+## Mod creator toolkit
+
+Use `tools/pdcmod.py` to build the folder layout above without hand-editing binaries:
+
+```powershell
+python tools\pdcmod.py new my-mod
+python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
+python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
+python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
+python tools\pdcmod.py song-setbreak my-mod setbreak.wav
+```
+
+It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/ASTS/RSCF
+editors, mod zip pack/install and an interactive `wizard`; `launcher/PDCModCreator` is a
+launcher-styled WPF UI over the same toolkit. Full command reference and limits:
+`docs/MODS_TOOLKIT.md`.
+
+## Local tooling (gitignored)
+
+- `.tools/xctd.cpp` / `.tools/xctd.exe` - XCTD -> raw Asura decoder (`xctd in out 1`).
+- `.tools/unpack_assets.py` + `.tools/unpacked/` - decompressed mirror of `assets/`
+  (505 Asura containers, `.tools/unpacked_manifest.json`).
+- `.tools/parse_asts.py`, `.tools/parse_hxtx.py`, `.tools/parse_gmsnd.py`,
+  `.tools/make_board_mod.py` - format probes and the dartboard-overlay builder.
+- `.tools/image.bin` from `PDC_DUMP_IMAGE` plus pointer/table scans in `.tools/*.py`.
+- Rebuild: `cmake --build --preset win-amd64-release` with LLVM, CMake/Ninja and
+  `.tools/rexglue-sdk-0.15.0/win-amd64/bin` on `PATH`.

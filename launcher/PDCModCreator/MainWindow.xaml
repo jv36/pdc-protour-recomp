@@ -1,0 +1,442 @@
+<Window x:Class="PDCModCreator.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Pro Tour Mod Creator" Width="560" Height="600"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="False"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource Bg}"
+        FontFamily="{StaticResource AppFont}"
+        MouseLeftButtonDown="Window_MouseLeftButtonDown">
+    <Window.Resources>
+        <Style x:Key="FieldBox" TargetType="TextBox">
+            <Setter Property="FontFamily" Value="{StaticResource AppFont}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource Ink}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="#EDEDED" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ScrollViewer x:Name="PART_ContentHost" HorizontalScrollBarVisibility="Hidden"
+                                          VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="SmallLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#666666"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="Margin" Value="2,0,0,2"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="26,22,26,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- close -->
+        <Button Grid.Row="0" Content="&#x2715;" HorizontalAlignment="Right" VerticalAlignment="Top"
+                Margin="0,-12,-10,0" Width="28" Height="28" FontSize="13" Background="Transparent"
+                Foreground="#8C8C8C" BorderThickness="0" Cursor="Hand" Click="CloseButton_Click"
+                Style="{x:Null}">
+            <Button.Template>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Button.Template>
+        </Button>
+
+        <!-- title -->
+        <StackPanel Grid.Row="0" Margin="0,2,0,0">
+            <TextBlock Text="Pro Tour Mod Creator" FontSize="30" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" Margin="0,0,0,8"/>
+            <Grid Height="16" Margin="0,0,0,6">
+                <Border Height="2.5" Background="#FFFFFF" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                <Path Data="M 0,0 L 12,7 L 0,14" Stroke="#FFFFFF" StrokeThickness="2.5"
+                      HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            </Grid>
+        </StackPanel>
+
+        <!-- tabs + current mod -->
+        <Grid Grid.Row="1" Margin="2,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                <RadioButton x:Name="ModTab" Content="Mod" Style="{StaticResource TabRadio}"
+                             GroupName="MainTabs" IsChecked="True" Checked="ModTab_Checked"/>
+                <RadioButton x:Name="TextTab" Content="Text" Style="{StaticResource TabRadio}"
+                             GroupName="MainTabs" Checked="TextTab_Checked"/>
+                <RadioButton x:Name="GraphicsTab" Content="Graphics" Style="{StaticResource TabRadio}"
+                             GroupName="MainTabs" Checked="GraphicsTab_Checked"/>
+                <RadioButton x:Name="AudioTab" Content="Audio" Style="{StaticResource TabRadio}"
+                             GroupName="MainTabs" Checked="AudioTab_Checked"/>
+            </StackPanel>
+            <TextBlock Grid.Column="1" x:Name="CurrentModText" Text="No mod selected"
+                       Foreground="#8C8C8C" FontSize="11" VerticalAlignment="Center"/>
+        </Grid>
+
+        <!-- card -->
+        <Border Grid.Row="2" Background="{StaticResource Card}" CornerRadius="18" Padding="22,18,22,18">
+            <Grid>
+                <!-- MOD TAB -->
+                <StackPanel x:Name="ModsPanel">
+                    <TextBlock Text="Mods" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,2"/>
+                    <TextBlock x:Name="ModsPathText" FontSize="11" Foreground="#5A5A5A" TextTrimming="CharacterEllipsis"
+                               Margin="0,0,0,7"/>
+                    <Border Background="#EDEDED" CornerRadius="12" Padding="7" Margin="0,0,0,8">
+                        <Grid>
+                            <ListBox x:Name="ModsList" Height="146" Background="Transparent" BorderThickness="0"
+                                     Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                     SelectionChanged="ModsList_SelectionChanged">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Margin" Value="0,0,0,4"/>
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="Row" CornerRadius="8" Background="Transparent" Padding="1">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="#E1E1E1"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsSelected" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="#D4D4D4"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#F8F8F8" CornerRadius="7" Padding="7,4">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox Grid.Column="0" IsChecked="{Binding Enabled, Mode=OneWay}"
+                                                          Style="{StaticResource SettingCheck}" VerticalAlignment="Top"
+                                                          Click="ModEnabled_Click"/>
+                                                <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource Ink}"
+                                                               FontWeight="SemiBold" FontSize="12.5"/>
+                                                    <TextBlock Text="{Binding Details}" Foreground="#666666"
+                                                               FontSize="10.5" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <TextBlock x:Name="ModsEmptyText"
+                                       Text="No mods yet. Create one below or install a mod .zip via the launcher's Mods tab."
+                                       Foreground="#666666" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"
+                                       VerticalAlignment="Center" Margin="18" Visibility="Collapsed"/>
+                        </Grid>
+                    </Border>
+                    <Grid Margin="0,0,0,9">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" x:Name="PackModButton" Content="Pack mod (.zip)&#x2026;"
+                                Style="{StaticResource BaseButton}" Height="32" FontSize="12"
+                                Click="PackModButton_Click"/>
+                        <Button Grid.Column="2" x:Name="OpenFolderButton" Content="Open mods folder"
+                                Style="{StaticResource BaseButton}" Height="32" FontSize="12"
+                                Click="OpenFolderButton_Click"/>
+                    </Grid>
+                    <TextBlock Text="New mod" Style="{StaticResource SectionTitle}"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.15*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="1.7*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="1.15*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Name" Style="{StaticResource SmallLabel}"/>
+                            <TextBox x:Name="NewModNameBox" Style="{StaticResource FieldBox}" Height="28"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Description" Style="{StaticResource SmallLabel}"/>
+                            <TextBox x:Name="NewModDescBox" Style="{StaticResource FieldBox}" Height="28"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                            <TextBlock Text="Author" Style="{StaticResource SmallLabel}"/>
+                            <TextBox x:Name="NewModAuthorBox" Style="{StaticResource FieldBox}" Height="28"/>
+                        </StackPanel>
+                    </Grid>
+                    <Button x:Name="CreateModButton" Content="Create mod" Style="{StaticResource BaseButton}"
+                            Height="32" FontSize="12" HorizontalAlignment="Left" Width="120" Margin="0,8,0,0"
+                            Click="CreateModButton_Click"/>
+                </StackPanel>
+
+                <!-- TEXT TAB -->
+                <StackPanel x:Name="TextPanel" Visibility="Collapsed">
+                    <TextBlock Text="Text" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,6"/>
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="78"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Text file" Foreground="{StaticResource Ink}" FontSize="12"
+                                   VerticalAlignment="Center"/>
+                        <ComboBox Grid.Column="1" x:Name="TextFileBox" Style="{StaticResource SettingCombo}"
+                                  Height="30" FontSize="12" SelectionChanged="TextFileBox_SelectionChanged"/>
+                    </Grid>
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="78"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Search" Foreground="{StaticResource Ink}" FontSize="12"
+                                   VerticalAlignment="Center"/>
+                        <TextBox Grid.Column="1" x:Name="TextSearchBox" Style="{StaticResource FieldBox}" Height="30"
+                                 TextChanged="TextSearchBox_TextChanged"/>
+                    </Grid>
+                    <Border Background="#EDEDED" CornerRadius="10" Padding="6" Margin="0,0,0,7">
+                        <ListBox x:Name="TextKeysList" Height="168" Background="Transparent" BorderThickness="0"
+                                 Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 SelectionChanged="TextKeysList_SelectionChanged">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Padding" Value="2,3"/>
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListBoxItem">
+                                                <Border x:Name="Row" CornerRadius="6" Background="Transparent" Padding="6,3">
+                                                    <ContentPresenter/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="Row" Property="Background" Value="#E1E1E1"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="Row" Property="Background" Value="#D4D4D4"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Key}" Foreground="{StaticResource Ink}" FontSize="11.5"
+                                                   FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding Value}" Foreground="#555555" FontSize="11"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Border>
+                    <TextBlock Text="Value" Foreground="{StaticResource Ink}" FontSize="12" Margin="2,0,0,3"/>
+                    <TextBox x:Name="TextValueBox" Style="{StaticResource FieldBox}" Height="68" FontSize="12"
+                             AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+                             VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
+                    <Button x:Name="SaveTextButton" Content="Save text to mod" Style="{StaticResource BaseButton}"
+                            Height="34" FontSize="13" Click="SaveTextButton_Click"/>
+                </StackPanel>
+
+                <!-- GRAPHICS TAB -->
+                <StackPanel x:Name="GraphicsPanel" Visibility="Collapsed">
+                    <TextBlock Text="Graphics" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,7"/>
+                    <TextBlock Text="Character swap" Style="{StaticResource SectionTitle}"/>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="98"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Replace slot" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="CharTargetBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Use model from" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="CharSourceBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <Button Grid.Column="4" x:Name="SwapCharacterButton" Content="Swap"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="12" VerticalAlignment="Bottom"
+                                Click="SwapCharacterButton_Click"/>
+                    </Grid>
+                    <TextBlock Text="Dartboard" Style="{StaticResource SectionTitle}"/>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="98"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Arena env" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="BoardEnvBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Board source" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="BoardSourceBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <Button Grid.Column="4" x:Name="SwapBoardButton" Content="Apply"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="12" VerticalAlignment="Bottom"
+                                Click="SwapBoardButton_Click"/>
+                    </Grid>
+                    <TextBlock Text="Arena level" Style="{StaticResource SectionTitle}"/>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="98"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Replace env" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="ArenaTargetBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="With env" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="ArenaSourceBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <Button Grid.Column="4" x:Name="SwapArenaButton" Content="Replace arena"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="12" VerticalAlignment="Bottom"
+                                Click="SwapArenaButton_Click"/>
+                        <StackPanel Grid.Row="1" Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Right"
+                                    Margin="0,5,0,0">
+                            <TextBlock Text="Load screen" Foreground="#555555" FontSize="10.5" VerticalAlignment="Center"
+                                       Margin="0,0,4,0"/>
+                            <CheckBox x:Name="ArenaLoadingCheck" Style="{StaticResource SettingCheck}"/>
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Text="FMV video" Style="{StaticResource SectionTitle}"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="98"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="FMV name" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="FmvNameBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Replacement .bik" Style="{StaticResource SmallLabel}"/>
+                            <Button x:Name="ChooseFmvButton" Content="Choose .bik&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                    Click="ChooseFmvButton_Click"/>
+                        </StackPanel>
+                        <Button Grid.Column="4" x:Name="SwapFmvButton" Content="Replace"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="12" VerticalAlignment="Bottom"
+                                Click="SwapFmvButton_Click"/>
+                    </Grid>
+                </StackPanel>
+
+                <!-- AUDIO TAB -->
+                <StackPanel x:Name="AudioPanel" Visibility="Collapsed">
+                    <TextBlock Text="Audio" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                               Margin="0,0,0,7"/>
+                    <TextBlock Text="Streaming songs / walkout music" Style="{StaticResource SectionTitle}"/>
+                    <StackPanel Margin="0,0,0,7">
+                        <TextBlock Text="Stream to replace" Style="{StaticResource SmallLabel}"/>
+                        <ComboBox x:Name="TargetStreamBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                    </StackPanel>
+                    <Grid Margin="0,0,0,9">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="106"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Copy audio from existing stream" Style="{StaticResource SmallLabel}"/>
+                            <ComboBox x:Name="SourceStreamBox" Style="{StaticResource SettingCombo}" Height="30" FontSize="12"/>
+                        </StackPanel>
+                        <Button Grid.Column="2" x:Name="SwapSongButton" Content="Swap audio"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="12" VerticalAlignment="Bottom"
+                                Click="SwapSongButton_Click"/>
+                    </Grid>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="106"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" x:Name="ChooseXmaButton" Content="Choose XMA2 WAV&#x2026;"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                Click="ChooseXmaButton_Click"/>
+                        <TextBlock Grid.Column="2" x:Name="XmaFileText" Text="No file selected"
+                                   Foreground="#666666" FontSize="10.5" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <Button Grid.Column="4" x:Name="ImportSongButton" Content="Import to stream"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="11"
+                                Click="ImportSongButton_Click"/>
+                    </Grid>
+                    <Border Height="1" Background="#DDDDDD" Margin="0,0,0,10"/>
+                    <TextBlock Text="Between-sets song (host PCM mixer)" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Text="Plays a custom PCM/float WAV during the break after each won set (when another set remains) and stops when the next set begins. Any 8/16-bit PCM or 32-bit float WAV works; it is stored in the mod and declared in mod.json."
+                               Foreground="#555555" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,3"/>
+                    <TextBlock x:Name="CurrentBreakSongText" Text="Current mod: not set" Foreground="#555555" FontSize="10.5"
+                               Margin="0,0,0,7"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="130"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" x:Name="ChooseBreakSongButton" Content="Choose PCM WAV&#x2026;"
+                                Style="{StaticResource BaseButton}" Height="32" FontSize="11"
+                                Click="ChooseBreakSongButton_Click"/>
+                        <Button Grid.Column="2" x:Name="SetBreakSongButton" Content="Set between-sets song"
+                                Style="{StaticResource BaseButton}" Height="32" FontSize="11"
+                                Click="SetBreakSongButton_Click"/>
+                    </Grid>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- footer -->
+        <TextBlock Grid.Row="3" x:Name="StatusText" Foreground="{StaticResource Muted}" FontSize="12"
+                   Margin="2,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+    </Grid>
+</Window>

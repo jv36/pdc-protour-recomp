@@ -5,6 +5,12 @@
 # Game data extracted from your own disc image — never commit
 /assets/
 
+# Local asset mods (game data)
+/mods/
+
+# Bundled between-sets music track (shipped in release payload, not source control)
+/chasethesun.wav
+
 # Local tooling / reference checkouts
 /.tools/
 /.ref/
@@ -23,6 +29,10 @@ server/__pycache__/
 
 # Local release artifacts (zips, staged builds, test images)
 /release/
+
+# Python bytecode (tools/pdcmod.py)
+__pycache__/
+*.pyc
 
 # OS/editor noise
 Thumbs.db

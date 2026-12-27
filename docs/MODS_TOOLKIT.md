@@ -1,0 +1,202 @@
+# PDC Pro Tour mod toolkit (`tools/pdcmod.py`)
+
+A dependency-free Python 3.10+ CLI (and interactive wizard) for creating the mods that
+`main.cpp`'s mod loader serves. It works directly on a game folder's `mods/` tree, so
+anything you create is immediately testable by launching the game.
+
+- Entry point: `tools/pdcmod.py`
+- Library: `tools/pdc_toolkit/` (`lzx.py`, `xctd.py`, `asura.py`, `project.py`)
+- No third-party packages. XCTD decompression is a pure-Python LZX decoder (verified
+  byte-identical on the unpacked reference files; expect ~10-20 s for a 20 MB env asset
+  the first time, then cached).
+
+## Quick start
+
+With the launcher installed (`InstallDir` in `%APPDATA%\PDCProTour\launcher.json`, e.g.
+`C:\PDC TEST`), the toolkit defaults to that game and its `mods/` folder - the same folder
+the launcher's Mods tab manages:
+
+```powershell
+python tools\pdcmod.py new my-mod --description "My first mod"
+python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
+python tools\pdcmod.py character-swap my-mod Taylor A_Jenkins
+python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
+python tools\pdcmod.py song-setbreak my-mod C:\path\to\setbreak.wav
+python tools\pdcmod.py mods
+```
+
+To target the repository's own extracted assets (`C:\pdc-protour\assets` + `mods/`) for
+dev runs (`run.cmd`), pass `--game .` (or set `PDC_GAME_DIR`):
+
+```powershell
+python tools\pdcmod.py --game . new my-mod
+python tools\pdcmod.py --game . text-set my-mod S_EXHIBITION "Tournament Mode"
+```
+
+From an explicit game folder:
+
+```powershell
+python tools\pdcmod.py --game "C:\PDC TEST" new my-mod
+python tools\pdcmod.py --game "C:\PDC TEST" character-swap my-mod Taylor C_LLoyd
+```
+
+Game detection order: `--game DIR` (folder containing `assets/default.xex`, or the assets
+folder itself), `PDC_GAME_DIR`, the launcher's configured `InstallDir`
+(`%APPDATA%\PDCProTour\launcher.json`, e.g. `C:\PDC TEST`), current directory, repository
+root. This means with an installed launcher setup the toolkit and the launcher's Mods tab
+both default to the same `<install>\mods` folder; pass `--game C:\pdc-protour` to target the
+repo's `assets/` and `mods/` instead. The default mods root is `<game folder>/mods`;
+override with `--mods-dir DIR` or `PDC_MODS_DIR`. A new/installed mod is activated at the
+top of `mods/active.txt`. Run `python tools\pdcmod.py where` to see the resolved paths.
+
+Prefer a guided session? Run:
+
+```powershell
+python tools\pdcmod.py wizard
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `wizard [--name NAME]` | Interactive mod creator menu (text, character, dartboard, arena, FMV, song, between-sets song). |
+| `new NAME [--description ...] [--author ...] [--no-activate]` | Create `mods/NAME/mod.json`, enable at highest priority. |
+| `where` | Print the resolved game folder, assets folder, mods folder and `active.txt`. |
+| `mods` | Show active order (`active.txt`) and inactive mods. |
+| `enable NAME` / `disable NAME` | Change `active.txt` (first line wins in-game). |
+| `info NAME` | Show manifest and files of a mod. |
+| `pack NAME OUT.zip` | Zip a mod folder for sharing. |
+| `install IN.zip [--name NAME] [--no-activate]` | Install a shared mod zip into `mods/`. |
+| `assets [PREFIX]` | List game assets with sizes (index under `assets/`). |
+| `unpack ASSET OUT` | Decompress an XCTD asset (or copy a raw one) to a file, e.g. `unpack Envs/env_01.xbox360 env01.raw`. |
+| `characters` | List the 26 roster slots and extra character model assets usable as a source. |
+| `arenas` | List `Envs/env_01..08.xbox360` and `Frontend.xbox360`. |
+| `songs` | List the 38 streams in `Sounds/StreamingSounds.asrBE` with sizes and codec tags. |
+| `text-list [FILE] [--filter TEXT]` | List localized text keys/values (default `Text/Menu/Menu_En.asrBE`; also `Menu_Fr/Ge/It/Sp/Du`, `Text/Network/Network_*.asrBE`). |
+| `text-get KEY [--file FILE]` | Print one text value from the original game. |
+| `text-set MOD KEY VALUE [--file FILE]` | Put an edited raw HTXT file into the mod. Arbitrary new lengths are supported. |
+| `character-swap MOD TARGET SOURCE [--no-walkin]` | Make roster slot `TARGET` use `SOURCE`'s model and walk-in animation files. |
+| `dartboard-swap MOD ENV [--source trainer\|ENV]` | Patch the three board textures inside `Envs/env_XX.xbox360` (raw env saved in the mod). `ENV` accepts `env_03`, `3`, `03`. `--source trainer` uses `Darts/Board_Trainer.asrBE`; another env copies its board textures. |
+| `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
+| `fmv-swap MOD NAME FILE.bik` | Replace `FMV/NAME.bik` (e.g. `OG_logo`, `PDC_logo`, `Redoubt`). |
+| `song-swap MOD TARGET_STREAM SOURCE_STREAM` | Rebuild `StreamingSounds.asrBE` with TARGET's payload replaced by another existing stream's audio (no XMA2 encoder needed). |
+| `song-import MOD TARGET_STREAM FILE.wav` | Replace a streaming entry with an external XMA2 WAV (`fmt` tag 0x0166). |
+| `song-setbreak MOD FILE.wav` | Copy a PCM/float WAV into the mod (`audio/setbreak.wav`) and set `"set_break_song"` in `mod.json`. This overrides the built-in "Chase the Sun" break track for that mod; the game loader passes it to the between-sets hook automatically. It plays on the break after each won set while another set remains, stopping when the next set begins. (`song-180` remains as a legacy CLI alias.) |
+
+Global options: `--game DIR`, `--mods-dir DIR`, `--no-cache`.
+
+## How it works
+
+- **Decompression**: `pdc_toolkit/xctd.py` parses the XCTD header/segment table and
+  strips the 2-byte chunk framing (same format as `XMemDecompressSegmentTD` / QuickBMS
+  `unxmemlzx`); `pdc_toolkit/lzx.py` is a Python port of libmspack's LZX decoder
+  (MSB-first 16-bit words, 32 KiB frames, verbatim/aligned/uncompressed blocks, E8
+  translation). Raw files are passed through unchanged.
+- **Cache**: decompressed source assets are cached under `mods/.cache/raw/`. The game
+  loader skips `.` folders, and `pack` only zips the mod folder itself, so the cache is
+  never shipped or loaded.
+- **Asura edits**: `asura.py` rebuilds only the affected file/chunk:
+  - HTXT text tables get new UTF-16BE strings, updated byte count/size fields, preserved
+    key hashes and trailer.
+  - RSCF texture payloads are copied inside raw env files (same size required, checked).
+  - ASTS streaming banks are rebuilt with recomputed table offsets/sizes.
+- **Mod layout** matches the game tree exactly, e.g.:
+  ```
+  mods/my-mod/
+    mod.json
+    Text/Menu/Menu_En.asrBE
+    Chars/Taylor.asrBE
+    Chars/Taylor_Walkin.asrBE
+    Envs/env_03.xbox360
+    Sounds/StreamingSounds.asrBE
+    audio/setbreak.wav
+  ```
+  `mod.json` only carries metadata (and `set_break_song` for the game loader); the VFS overlay
+  serves every other file by path. (Files saved with the old `audio/180.wav` + `"180_song"`
+  layout still load via the compatibility alias.)
+
+## Launcher Mods tab
+
+The launcher's **Mods** tab manages the same `<game folder>/mods/` directory and `active.txt`
+format as this toolkit and the game loader:
+
+- Lists installed mods with checkboxes (checked = enabled in `active.txt`) and `mod.json`
+  metadata (version/author/description, `between-sets song` marker).
+- **Move up / Move down** changes priority among enabled mods (first line wins, matching the
+  overlay order).
+- **Install mod (.zip)…** extracts a `pdcmod pack` archive (or a normal zip with a single
+  top-level mod folder) into `mods/<zip name>/`, creates a minimal `mod.json` if missing, and
+  enables it at highest priority. Unsafe archive paths and name clashes are rejected.
+- **Open folder** opens the mods directory; **Remove** deletes the selected mod folder after
+  confirmation and updates `active.txt`.
+- When a game folder isn't configured yet, the tab explains that game files must be set up
+  first; once installed, `C:\PDC TEST\mods` is used for the usual install layout.
+
+## Desktop Mod Creator UI (`launcher/PDCModCreator`)
+
+`PDCModCreator.exe` is a WPF app with the same visual style as the launcher. It wraps the
+Python toolkit for the selected game folder (`<InstallDir>/mods`, with the same auto-detection
+as `pdcmod`) and talks to `tools/pdcmod.py` under the hood, so no binaries are edited by the
+UI itself.
+
+Tabs:
+
+- **Mod** — list installed mods (`mod.json` metadata), enable/disable checkboxes, create a new
+  mod (name/description/author), pack the selected mod to `.zip`, open the mods/local folder.
+- **Text** — pick any `Text/Menu/Menu_*.asrBE` or `Text/Network/Network_*.asrBE`, search keys
+  or values, select a key, edit the value and save it into the selected mod.
+- **Graphics** — character swap (roster slot <- source model), dartboard swap, arena level
+  swap (optional loading screen), FMV replacement (`.bik` picker).
+- **Audio** — list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
+  another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
+  the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
+
+Run from the repo (Python + toolkit found automatically):
+
+```powershell
+dotnet build launcher\PDCModCreator\PDCModCreator.csproj -c Release
+launcher\PDCModCreator\bin\Release\net9.0-windows\PDCModCreator.exe
+# optional: --game "C:\PDC TEST" --mods-dir "C:\PDC TEST\mods"
+```
+
+Build/publish a self-contained single-file exe:
+
+```powershell
+dotnet publish launcher\PDCModCreator\PDCModCreator.csproj -c Release -r win-x64 `
+  --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -o dist
+```
+
+If `PDCModCreator.exe` is placed next to a `tools\pdcmod.py` folder it finds the toolkit
+automatically (`PDC_TOOLKIT` env overrides the script path, `PDC_PYTHON` the interpreter).
+Python 3 is required on the host; mod creation runs asynchronously with a busy status and
+reports errors from the toolkit in the footer.
+
+## Verified end to end
+
+- `new` + `text-set ... S_EXHIBITION "Tournament Mode"` (longer than the original)
+  rendered "Tournament Mode" on the main menu in the release build.
+- `song-setbreak` + `mod.json` was picked up at launch (`mods: set-break song from ...`
+  in the log, audio hook active); the `PDC_SET_BREAK_SONG` environment variable still
+  overrides the manifest for tests. In a two-set automated match the log shows the WAV
+  loaded and played when the first set was won and stopped when the next set's first dart
+  was scored (`MOD SETBREAK: stopped after N frames (next set)`). Without a mod/env
+  override the built-in `chasethesun.wav` next to the executable (shipped in the release
+  payload) is used automatically, in offline and online matches.
+- `character-swap` and `dartboard-swap` produce the same overlays that were verified
+  in-game (see `docs/MODS.md`).
+- `song-swap` / `ASTS` round-trip is byte-identical when unchanged.
+
+## Limits / next iterations
+
+- Streaming walkout songs and SFX still need XMA2 audio for the engine's normal mixer;
+  `song-swap` reuses existing XMA2 streams, `song-import` needs an XMA2 encoder. The
+  between-sets song path is different: it mixes PCM in the host hook, so any PCM/float WAV
+  works (it plays once per set break and is cut off when the next set starts).
+- `character-swap` swaps the model + walk-in animation only. Names/trivia/portraits live
+  in `Text/Menu` and `GUIMenu/Front_End.guiBE`; darts are separate `Darts/*.asrBE` files.
+  All can be overlaid manually or extended with new toolkit commands later.
+- `dartboard-swap` targets `env_01..08` (not `Frontend.xbox360` yet); `arena-swap` does
+  not rewrite tournament/venue text tables automatically.
+- No XCTD recompression (the game reads raw assets, so it is not needed; raw env files
+  are large).

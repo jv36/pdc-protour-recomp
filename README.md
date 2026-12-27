@@ -27,7 +27,12 @@ For now, fully working:
 - online play: account sign-in, matchmaking/lobbies, full 1v1 matches (legs/sets/rematch) and
   server-side W/L stats, via a self-hosted relay server (`server/`) and the launcher
 - launcher: account sign-in, install/update flow, display/resolution/quality/V-Sync settings,
-  and **Skip intro to main menu**
+  **Skip intro to main menu**, and a **Mods** tab (enable/disable/reorder/install/remove mods;
+  see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`); plus a launcher-styled **Mod Creator** WPF UI
+  (`launcher/PDCModCreator`) wrapping the toolkit (text, character/dartboard/arena/FMV swaps,
+  walkout song swaps, between-sets song)
+- built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
+  automatically on set breaks offline and online, with mod/env overrides still supported)
 
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.
@@ -194,10 +199,11 @@ Real Xbox controllers also work through the SDL3 and XInput HID drivers.
 
 ## Launcher, online play and release package
 
-The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.0-win64.zip`,
-~70 MB). It contains **no game data**: only `PDCLauncher.exe`, the recompiled game runtime
-(`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs) and `extract-xiso`. You still need your own
-Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
+The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.1-win64.zip`,
+~127 MB). It contains **no game data**: `PDCLauncher.exe`, `PDCModCreator.exe`, the recompiled
+game runtime (`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs + `extract-xiso`), the bundled
+`payload\chasethesun.wav` between-sets track and the mod toolkit under `tools\`. You still
+need your own Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
 
 1. Unzip the release anywhere and run `PDCLauncher.exe`.
 2. Pick your `.iso` / `.xiso` or extracted game folder, then choose a writable install folder.
@@ -258,11 +264,15 @@ Remaining messages on a clean boot; none prevent the game from running:
 pdc_protour_manifest.toml   ReXGlue manifest (entrypoint, setjmp/longjmp addresses)
 CMakeLists.txt              build script (rexglue_project + OBJECT hook library)
 CMakePresets.json           stock ReXGlue presets (win-amd64, etc.)
-src/main.cpp                PdcProtourApp: ROV/FSI lighting defaults + cache: drive mount
-src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks + skip-intro hooks
+src/main.cpp                PdcProtourApp: ROV/FSI defaults, cache: mount, mods/ VFS overlay loader
+src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks + skip-intro + between-sets song hook
 launcher/                   PDCLauncher WPF app + PDCLauncher.Core (server client, installer, launcher)
+launcher/PDCModCreator/     launcher-styled WPF Mod Creator UI wrapping tools/pdcmod.py
 server/                     Python 3 online server (accounts, lobbies, TCP relay, W/L stats) + deploy files
+tools/pdcmod.py             mod creator toolkit (CLI + wizard, pure-Python XCTD/LZX unpacker)
 docs/ONLINE.md              online protocol, launcher/server notes and reverse-engineering log
+docs/MODS.md                mod loader, Asura/XCTD formats and modding feasibility notes
+docs/MODS_TOOLKIT.md        pdcmod CLI reference and mod-making examples
 run.cmd                     launches the Release build with --hid.mnk_mode=true
 assets/                     game files extracted from your own ISO (gitignored, not shipped)
 generated/                  codegen output (gitignored, rebuilt by the build)
