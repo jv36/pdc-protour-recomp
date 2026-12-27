@@ -771,8 +771,9 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog(this) != true) return;
         var asset = SelectedTextureAsset();
-        var result = await RunToolAsync($"Exporting {item.DisplayName} as PNG...",
-            "texture-get", asset, item.Name, dlg.FileName);
+        var args = new List<string> { "texture-get", asset, item.Name, dlg.FileName };
+        if (OpaqueGuideCheck.IsChecked == true) args.Add("--opaque");
+        var result = await RunToolAsync($"Exporting {item.DisplayName} as PNG...", args.ToArray());
         ShowToolResult(result, result is { Ok: true }
             ? $"Exported PNG: {dlg.FileName}" : "");
     }
@@ -808,9 +809,10 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog(this) != true) return;
         var asset = SelectedTextureAsset();
+        var args = new List<string> { "texture-export-all", asset, dlg.FolderName };
+        if (OpaqueGuideCheck.IsChecked == true) args.Add("--opaque");
         var result = await RunToolAsync(
-            $"Exporting all PNG textures from {asset} (this can take a minute)...",
-            "texture-export-all", asset, dlg.FolderName);
+            $"Exporting all PNG textures from {asset} (this can take a minute)...", args.ToArray());
         ShowToolResult(result, result is { Ok: true }
             ? "Bulk export: " + ShortMessage(result.StdOut) : "");
     }
@@ -839,8 +841,9 @@ public partial class MainWindow : Window
         }
         var mod = _currentMod;
         var asset = SelectedTextureAsset();
-        var result = await RunToolAsync($"Replacing {item.DisplayName} in '{mod}'...",
-            "texture-set", mod, asset, item.Name, _selectedTextureFile);
+        var args = new List<string> { "texture-set", mod, asset, item.Name, _selectedTextureFile };
+        if (KeepAlphaCheck.IsChecked == true) args.Add("--keep-alpha");
+        var result = await RunToolAsync($"Replacing {item.DisplayName} in '{mod}'...", args.ToArray());
         ShowToolResult(result, result is { Ok: true }
             ? $"Replaced {item.DisplayName} in '{mod}'." : "");
     }

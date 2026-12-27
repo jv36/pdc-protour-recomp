@@ -464,8 +464,14 @@
                                     Click="ExportTextureDdsButton_Click"/>
                         </Grid>
                         <Button x:Name="ExportAllTexturesButton" Content="Export all PNGs in this asset to folder&#x2026;"
-                                Style="{StaticResource BaseButton}" Height="30" FontSize="11" Margin="0,0,0,5"
+                                Style="{StaticResource BaseButton}" Height="30" FontSize="11" Margin="0,0,0,4"
                                 Click="ExportAllTexturesButton_Click"/>
+                        <StackPanel Orientation="Horizontal" Margin="2,0,0,6">
+                            <CheckBox x:Name="OpaqueGuideCheck" Style="{StaticResource SettingCheck}" IsChecked="True"
+                                      ToolTip="Writes visible RGB only so alpha-masked textures (like the dartboard face) display fully in image editors."/>
+                            <TextBlock Text="Opaque RGB guide PNGs (ignore alpha mask)" Foreground="#555555" FontSize="10.5"
+                                       VerticalAlignment="Center" Margin="5,0,0,0"/>
+                        </StackPanel>
                         <Grid Margin="0,0,0,3">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -480,7 +486,13 @@
                                     Click="ReplaceTextureButton_Click"/>
                         </Grid>
                         <TextBlock x:Name="TextureFileText" Text="Replacement image: none selected" Foreground="#666666" FontSize="10.5"
-                                   TextTrimming="CharacterEllipsis" Margin="2,0,0,7"/>
+                                   TextTrimming="CharacterEllipsis" Margin="2,0,0,3"/>
+                        <StackPanel Orientation="Horizontal" Margin="2,0,0,7">
+                            <CheckBox x:Name="KeepAlphaCheck" Style="{StaticResource SettingCheck}" IsChecked="True"
+                                      ToolTip="For PNG imports onto DXT5 textures: keep the texture's original alpha mask (use with opaque RGB guide edits). Uncheck to use the PNG's own alpha."/>
+                            <TextBlock Text="Keep original alpha mask when importing PNG (DXT5)" Foreground="#555555" FontSize="10.5"
+                                       VerticalAlignment="Center" Margin="5,0,0,0"/>
+                        </StackPanel>
 
                         <Border Height="1" Background="#DDDDDD" Margin="0,0,0,8"/>
                         <TextBlock Text="Dartboard model + material" Style="{StaticResource SectionTitle}"/>

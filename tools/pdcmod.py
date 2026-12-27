@@ -238,14 +238,15 @@ def cmd_textures(ctx: GameContext, args) -> int:
 
 
 def cmd_texture_get(ctx: GameContext, args) -> int:
-    path = project.export_texture(ctx, args.asset, args.name, args.output)
+    path = project.export_texture(ctx, args.asset, args.name, args.output, opaque=args.opaque)
     print(f"exported {args.name} -> {path}")
     return 0
 
 
 def cmd_texture_export_all(ctx: GameContext, args) -> int:
     exported, skipped, errors, out_dir = project.export_all_textures(
-        ctx, args.asset, args.output_dir, args.filter or "", as_dds=args.dds)
+        ctx, args.asset, args.output_dir, args.filter or "", as_dds=args.dds,
+        opaque=args.opaque)
     kind = "DDS" if args.dds else "PNG"
     print(f"exported {exported} {kind} file(s), skipped {skipped} non-DDS texture(s), "
           f"failed {len(errors)} -> {out_dir}")
@@ -256,7 +257,8 @@ def cmd_texture_export_all(ctx: GameContext, args) -> int:
 
 def cmd_texture_set(ctx: GameContext, args) -> int:
     print(f"importing {args.image} -> {args.name} ...", flush=True)
-    rel = project.set_texture(ctx, args.mod, args.asset, args.name, args.image)
+    rel = project.set_texture(ctx, args.mod, args.asset, args.name, args.image,
+                              keep_alpha=args.keep_alpha)
     print(f"replaced texture {args.name} in {ctx.mod_path(args.mod) / rel} from {args.image}")
     return 0
 
@@ -493,6 +495,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("asset")
     p.add_argument("name", help="RSCF texture name (e.g. \\\\graphics\\\\board\\\\board_eclipse_prolg.tga)")
     p.add_argument("output", help="output .dds or .png file")
+    p.add_argument("--opaque", action="store_true",
+                   help="PNG output: write visible RGB only (ignore alpha mask; good for editing guides)")
     p.set_defaults(func=cmd_texture_get)
 
     p = sub.add_parser("texture-export-all",
@@ -501,6 +505,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("output_dir")
     p.add_argument("filter", nargs="?", default="", help="optional substring filter on texture name")
     p.add_argument("--dds", action="store_true", help="export raw DDS payloads instead of PNG")
+    p.add_argument("--opaque", action="store_true",
+                   help="PNG output: write visible RGB only (ignore alpha masks; good for editing guides)")
     p.set_defaults(func=cmd_texture_export_all)
 
     p = sub.add_parser("texture-set", help="replace a texture resource in a mod from PNG or DDS")
@@ -508,6 +514,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("asset")
     p.add_argument("name", help="RSCF texture name")
     p.add_argument("image", help="PNG or DDS (DXT1/DXT5) file matching the target size/format")
+    p.add_argument("--keep-alpha", action="store_true",
+                   help="PNG input on DXT5 target: keep the target's original alpha mask "
+                        "(for opaque RGB editing guides)")
     p.set_defaults(func=cmd_texture_set)
 
     p = sub.add_parser("tv-logo", help="set a top-right TV-channel watermark image for matches")

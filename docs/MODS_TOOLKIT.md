@@ -95,9 +95,9 @@ python tools\pdcmod.py wizard
 | `dartboard-swap MOD ENV [--source trainer\|ENV]` | Patch the three board textures inside `Envs/env_XX.xbox360` (raw env saved in the mod). `ENV` accepts `env_03`, `3`, `03`. `--source trainer` uses `Darts/Board_Trainer.asrBE`; another env copies its board textures. |
 | `dartboard-model MOD ENV [--source trainer]` | Swap the arena dartboard model/material/textures to the trainer board bundle, keeping the arena resource name `Board_Pro` (RSCF payload + `MARE` material entry + trainer texture resources). Currently supports `trainer` only; custom mesh import needs an Asura model converter. |
 | `textures ASSET [FILTER]` | List RSCF kind-2 texture resources inside a game asset (env, GUI, character) with DDS size/format/mips or `XPR2` marker. |
-| `texture-get ASSET NAME OUT` | Export a texture resource. `OUT.dds` writes the raw payload (any format); `OUT.png` decodes DDS DXT1/DXT5 to 8-bit RGBA PNG. |
-| `texture-export-all ASSET OUT_DIR [FILTER] [--dds]` | Bulk-export every DDS DXT1/DXT5 texture in an asset as PNG files (mirroring the texture folder layout; `--dds` writes raw DDS). `FILTER` limits by name substring; XPR2/unsupported textures are skipped/reported. |
-| `texture-set MOD ASSET NAME IMAGE` | Replace a texture resource in a mod from a PNG (8-bit non-interlaced RGB/RGBA) or DDS (DXT1/DXT5). The target must be a DDS texture with the same dimensions/format/mip count; `XPR2` maps are read-only. Works on env files and `GUIMenu/Hud.guiBE` (scorebar). |
+| `texture-get ASSET NAME OUT [--opaque]` | Export a texture resource. `OUT.dds` writes the raw payload (any format); `OUT.png` decodes DDS DXT1/DXT5 to a PNG (RGBA by default; `--opaque` writes visible RGB only, ignoring the alpha mask — best for editing guides). |
+| `texture-export-all ASSET OUT_DIR [FILTER] [--dds] [--opaque]` | Bulk-export every DDS DXT1/DXT5 texture in an asset as PNG files (mirroring the texture folder layout; `--dds` writes raw DDS). `--opaque` writes visible RGB guides; `FILTER` limits by name substring; XPR2/unsupported textures are skipped/reported. |
+| `texture-set MOD ASSET NAME IMAGE [--keep-alpha]` | Replace a texture resource in a mod from a PNG (8-bit non-interlaced RGB/RGBA) or DDS (DXT1/DXT5). The target must be a DDS texture with the same dimensions/format/mip count; `XPR2` maps are read-only. `--keep-alpha` copies the target's original DXT5 alpha blocks into the new texture (so opaque RGB guide PNGs keep wire/rim/gloss masks intact). Works on env files and `GUIMenu/Hud.guiBE` (scorebar). |
 | `tv-logo MOD IMAGE` | Copy a PNG/JPG/BMP watermark into the mod (`tv_logo.<ext>`) and set `"tv_logo"` in `mod.json`; shown at top-right during walk-ons/matches (hidden in menus). |
 | `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
 | `fmv-swap MOD NAME FILE.bik` | Replace `FMV/NAME.bik` (e.g. `OG_logo`, `PDC_logo`, `Redoubt`). |
@@ -175,6 +175,12 @@ Tabs:
   (mirrors the texture subfolders, skips XPR2); choose a PNG/DDS and **Replace** it in the
   selected mod; **Swap dartboard model + material** (`dartboard-model`, trainer board); and
   **Set TV logo** (`tv-logo`, top-right watermark during matches).
+  - **Opaque RGB guide PNGs** (checked by default) flattens alpha so DXT5 alpha-masked
+    textures (e.g. the dartboard face, whose wire/rim mask lives in alpha) show fully in
+    image editors.
+  - **Keep original alpha mask when importing PNG (DXT5)** (checked by default) copies the
+    target's original DXT5 alpha blocks back after import, so editing the opaque RGB guide
+    keeps the original wire/rim/gloss mask. Uncheck it when you deliberately edited alpha.
 - **Audio** — list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
   the between-sets song (writes `audio/setbreak.wav` + `mod.json`).

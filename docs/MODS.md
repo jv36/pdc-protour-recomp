@@ -152,7 +152,12 @@ same Xbox format if you need a prebuilt tool. Unpacked assets live in `.tools/un
   the venue mode selects the trainer/party board via `Darts\Board_Trainer.asrBE` at
   0x820f6874). Swapping `Board_Pro` to the trainer model requires keeping the arena resource
   name `Board_Pro`, copying the trainer material entry into the arena `MARE` and swapping
-  the board texture resources to the trainer names/payloads.
+  the board texture resources to the trainer names/payloads. Note the board diffuse
+  `board_eclipse_prolg.tga` is DXT5 with the face colors in RGB while alpha holds the
+  wire/rim/number mask (mostly 0 over the face). Normal image viewers therefore show only
+  the rim; use `texture-get --opaque` / the Textures tab "Opaque RGB guide" option to edit
+  the full RGB face, then import with `texture-set --keep-alpha` ("Keep original alpha
+  mask") so the original alpha blocks are copied back onto the new texture.
 - **Arena textures**: the 8 env files carry their own walls/backdrop/stage textures as RSCF
   kind-2 resources, most as DDS DXT1/DXT5 (`t=0` with mipmaps or `t=32` single level), e.g.
   in `Envs/Env_03.xbox360` (default Exhibition): `gr_env_03_stage_01..03.tga` (stage

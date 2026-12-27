@@ -479,7 +479,8 @@ def list_asset_textures(ctx: GameContext, asset: str,
     return out
 
 
-def export_texture(ctx: GameContext, asset: str, name: str, output: str) -> str:
+def export_texture(ctx: GameContext, asset: str, name: str, output: str,
+                   opaque: bool = False) -> str:
     rel = ctx.asset_rel(asset)
     data = ctx.read_asset_raw(rel)
     ref = asura.find_rscf(data, name)
@@ -494,7 +495,7 @@ def export_texture(ctx: GameContext, asset: str, name: str, output: str) -> str:
                 f"{ref.name} is {texture.describe_payload(payload)}; PNG export supports DDS "
                 "DXT1/DXT5 textures only (export .dds to copy the raw payload)")
         w, h, rgba = texture.decode_dds_to_rgba(payload)
-        out.write_bytes(texture.encode_png_rgba(w, h, rgba))
+        out.write_bytes(texture.encode_png_rgba(w, h, rgba, include_alpha=not opaque))
     else:
         out.write_bytes(payload)
     return str(out)
@@ -516,8 +517,8 @@ def _texture_output_rel(name: str, ext: str) -> str:
 
 
 def export_all_textures(ctx: GameContext, asset: str, output_dir: str,
-                        filter_text: str = "", as_dds: bool = False
-                        ) -> tuple[int, int, list[str], str]:
+                        filter_text: str = "", as_dds: bool = False,
+                        opaque: bool = False) -> tuple[int, int, list[str], str]:
     """Bulk-export every DDS texture resource in an asset (PNG by default).
 
     Returns (exported, skipped_non_dds, errors, output_dir).
@@ -546,7 +547,7 @@ def export_all_textures(ctx: GameContext, asset: str, output_dir: str,
                 blob = payload
             else:
                 w, h, rgba = texture.decode_dds_to_rgba(payload)
-                blob = texture.encode_png_rgba(w, h, rgba)
+                blob = texture.encode_png_rgba(w, h, rgba, include_alpha=not opaque)
             out_rel = _texture_output_rel(ref.name, ext)
             base_rel = out_rel
             n = 2
@@ -564,7 +565,8 @@ def export_all_textures(ctx: GameContext, asset: str, output_dir: str,
     return exported, skipped, errors, str(out_dir)
 
 
-def set_texture(ctx: GameContext, mod: str, asset: str, name: str, image_path: str) -> str:
+def set_texture(ctx: GameContext, mod: str, asset: str, name: str, image_path: str,
+                keep_alpha: bool = False) -> str:
     rel = ctx.asset_rel(asset)
     data = bytearray(ctx.read_mod_or_asset_raw(mod, rel))
     ref = asura.find_rscf(data, name)
@@ -598,6 +600,9 @@ def set_texture(ctx: GameContext, mod: str, asset: str, name: str, image_path: s
         new_payload = texture.encode_dds_like(target, w, h, rgba)
     else:
         raise ToolkitError("image must be a PNG or DDS (DXT1/DXT5) file")
+    if keep_alpha and tinfo.fourcc == "DXT5":
+        # Keep the target's original DXT5 alpha blocks bit-for-bit (wire/rim/gloss masks).
+        new_payload = texture.preserve_dxt5_alpha(new_payload, target)
     data[ref.data_offset:ref.data_offset + len(new_payload)] = new_payload
     ctx.write_mod_asset(mod, rel, bytes(data))
     return rel

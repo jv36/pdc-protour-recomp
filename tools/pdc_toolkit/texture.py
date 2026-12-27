@@ -330,6 +330,19 @@ def encode_dds_like(template_payload: bytes, width: int, height: int,
     return out
 
 
+def preserve_dxt5_alpha(payload: bytes, template_payload: bytes) -> bytes:
+    """Copy every DXT5 alpha block (first 8 bytes of each 16-byte block) from template."""
+    template = parse_dds_header(template_payload)
+    if template.fourcc != "DXT5":
+        return payload
+    if len(payload) != len(template_payload):
+        raise TextureError("DDS size mismatch while preserving alpha blocks")
+    out = bytearray(payload)
+    for off in range(template.header_size, len(out), 16):
+        out[off:off + 8] = template_payload[off:off + 8]
+    return bytes(out)
+
+
 # --------------------------------------------------------------------------- PNG
 
 def _png_chunk(tag: bytes, data: bytes) -> bytes:
@@ -337,13 +350,24 @@ def _png_chunk(tag: bytes, data: bytes) -> bytes:
             struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
 
 
-def encode_png_rgba(width: int, height: int, rgba: bytes | bytearray) -> bytes:
-    raw = bytearray()
-    stride = width * 4
-    for y in range(height):
-        raw.append(0)
-        raw += rgba[y * stride:(y + 1) * stride]
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+def encode_png_rgba(width: int, height: int, rgba: bytes | bytearray,
+                    include_alpha: bool = True) -> bytes:
+    if include_alpha:
+        raw = bytearray()
+        stride = width * 4
+        for y in range(height):
+            raw.append(0)
+            raw += rgba[y * stride:(y + 1) * stride]
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    else:
+        raw = bytearray()
+        stride = width * 4
+        for y in range(height):
+            raw.append(0)
+            row = rgba[y * stride:(y + 1) * stride]
+            for x in range(width):
+                raw += row[x * 4:x * 4 + 3]
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) +
             _png_chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + _png_chunk(b"IEND", b""))
 
