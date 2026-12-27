@@ -8,6 +8,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
 
 #include <atomic>
 #include <bit>
@@ -19,6 +21,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -35,6 +38,266 @@
 namespace {
 
 constexpr u32 kXLiveBaseAppId = 0xFC;
+
+// ---------------------------------------------------------------------------
+// Optional TV-channel watermark (mod manifest "tv_logo" / PDC_TV_LOGO).
+// Rendered as a click-through, topmost, per-pixel-alpha host window over the
+// top-right corner of the game while a match tick is running. It never alters
+// the guest's own HUD assets and works identically offline and online.
+// ---------------------------------------------------------------------------
+std::atomic<u64> g_tv_logo_tick_until_ms{0};
+std::atomic<bool> g_tv_logo_in_match{false};
+std::atomic<bool> g_tv_logo_thread_started{false};
+
+std::wstring TvLogoWiden(const std::string& s) {
+  if (s.empty()) return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+  if (n <= 0) return {};
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+}
+
+HWND TvLogoFindGameWindow(HWND overlay) {
+  struct Search {
+    DWORD pid;
+    HWND overlay;
+    HWND best;
+    long area;
+  } search{GetCurrentProcessId(), overlay, nullptr, 0};
+  EnumWindows(
+      [](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* s = reinterpret_cast<Search*>(lp);
+        if (hwnd == s->overlay || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != s->pid) return TRUE;
+        if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+        if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return TRUE;
+        RECT r{};
+        if (!GetWindowRect(hwnd, &r)) return TRUE;
+        const long w = r.right - r.left, h = r.bottom - r.top;
+        if (w <= 0 || h <= 0) return TRUE;
+        const long area = w * h;
+        if (area > s->area) {
+          s->area = area;
+          s->best = hwnd;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return search.best;
+}
+
+struct TvLogoLayer {
+  int w = 0;
+  int h = 0;
+  HBITMAP bmp = nullptr;
+  HDC dc = nullptr;
+  HGDIOBJ old = nullptr;
+  void* bits = nullptr;
+
+  void Release() {
+    if (dc && old) SelectObject(dc, old);
+    if (bmp) DeleteObject(bmp);
+    if (dc) DeleteDC(dc);
+    bmp = nullptr;
+    dc = nullptr;
+    old = nullptr;
+    bits = nullptr;
+    w = h = 0;
+  }
+};
+
+bool TvLogoBuildLayer(Gdiplus::Bitmap* logo, int w, int h, TvLogoLayer& layer) {
+  if (w <= 0 || h <= 0 || !logo) return false;
+  if (layer.w == w && layer.h == h && layer.dc) return true;
+  layer.Release();
+  Gdiplus::Bitmap canvas(w, h, PixelFormat32bppARGB);
+  if (canvas.GetLastStatus() != Gdiplus::Ok) return false;
+  {
+    Gdiplus::Graphics g(&canvas);
+    g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    g.DrawImage(logo, Gdiplus::Rect(0, 0, w, h));
+  }
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = w;
+  bi.bmiHeader.biHeight = -h;  // top-down
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!bmp || !bits) {
+    if (bmp) DeleteObject(bmp);
+    return false;
+  }
+  HDC dc = CreateCompatibleDC(nullptr);
+  if (!dc) {
+    DeleteObject(bmp);
+    return false;
+  }
+  HGDIOBJ old = SelectObject(dc, bmp);
+  Gdiplus::Rect rect(0, 0, w, h);
+  Gdiplus::BitmapData bd{};
+  if (canvas.LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &bd) != Gdiplus::Ok) {
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    DeleteObject(bmp);
+    return false;
+  }
+  // GDI+ ARGB memory is BGRA (non-premultiplied); UpdateLayeredWindow wants premultiplied BGRA.
+  for (int y = 0; y < h; ++y) {
+    const u8* src = static_cast<const u8*>(bd.Scan0) + y * bd.Stride;
+    u8* dst = static_cast<u8*>(bits) + y * w * 4;
+    for (int x = 0; x < w; ++x) {
+      const u32 a = src[x * 4 + 3];
+      dst[x * 4 + 0] = static_cast<u8>((src[x * 4 + 0] * a + 127) / 255);
+      dst[x * 4 + 1] = static_cast<u8>((src[x * 4 + 1] * a + 127) / 255);
+      dst[x * 4 + 2] = static_cast<u8>((src[x * 4 + 2] * a + 127) / 255);
+      dst[x * 4 + 3] = static_cast<u8>(a);
+    }
+  }
+  canvas.UnlockBits(&bd);
+  layer.w = w;
+  layer.h = h;
+  layer.bmp = bmp;
+  layer.dc = dc;
+  layer.old = old;
+  layer.bits = bits;
+  return true;
+}
+
+void TvLogoThreadMain(std::string path) {
+  Gdiplus::GdiplusStartupInput gdi_input;
+  ULONG_PTR gdi_token = 0;
+  if (Gdiplus::GdiplusStartup(&gdi_token, &gdi_input, nullptr) != Gdiplus::Ok) {
+    REXLOG_WARN("MOD TVLOGO: GDI+ startup failed");
+    return;
+  }
+  std::unique_ptr<Gdiplus::Bitmap> logo(
+      Gdiplus::Bitmap::FromFile(TvLogoWiden(path).c_str(), FALSE));
+  if (!logo || logo->GetLastStatus() != Gdiplus::Ok) {
+    REXLOG_WARN("MOD TVLOGO: cannot load image '{}'", path);
+    Gdiplus::GdiplusShutdown(gdi_token);
+    return;
+  }
+  const int logo_w = static_cast<int>(logo->GetWidth());
+  const int logo_h = static_cast<int>(logo->GetHeight());
+  REXLOG_INFO("MOD TVLOGO: loaded '{}' ({}x{})", path, logo_w, logo_h);
+
+  const wchar_t* kClass = L"PDCTVLogoOverlay";
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = kClass;
+  RegisterClassExW(&wc);
+  HWND game = nullptr;
+  while (!game) {
+    Sleep(100);
+    game = TvLogoFindGameWindow(nullptr);
+  }
+  // Owned popup (not a taskbar/main window); WS_EX_LAYERED gives per-pixel alpha.
+  HWND hwnd = CreateWindowExW(
+      WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      kClass, L"", WS_POPUP, 0, 0, 1, 1, game, nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!hwnd) {
+    REXLOG_WARN("MOD TVLOGO: overlay window creation failed");
+    Gdiplus::GdiplusShutdown(gdi_token);
+    return;
+  }
+  TvLogoLayer layer;
+  bool shown = false;
+  bool logged_show = false;
+  for (;;) {
+    Sleep(50);
+    const bool active = g_tv_logo_in_match.load(std::memory_order_relaxed) ||
+                        GetTickCount64() <= g_tv_logo_tick_until_ms.load(std::memory_order_relaxed);
+    if (!active) {
+      if (shown) {
+        ShowWindow(hwnd, SW_HIDE);
+        shown = false;
+      }
+      continue;
+    }
+    if (!IsWindow(game) || !IsWindowVisible(game) || IsIconic(game)) game = TvLogoFindGameWindow(hwnd);
+    const HWND fg = GetForegroundWindow();
+    const HWND fg_root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (!game || (fg != game && fg_root != game)) {
+      if (shown) {
+        ShowWindow(hwnd, SW_HIDE);
+        shown = false;
+      }
+      continue;
+    }
+    RECT client{};
+    if (!GetClientRect(game, &client)) continue;
+    const int cw = client.right - client.left;
+    const int ch = client.bottom - client.top;
+    if (cw <= 0 || ch <= 0) continue;
+    int h = static_cast<int>(ch * 0.075);
+    if (h < 24) h = 24;
+    if (h > 180) h = 180;
+    int w = logo_h > 0 ? static_cast<int>(static_cast<long long>(logo_w) * h / logo_h) : h;
+    if (w > cw / 3) {
+      w = cw / 3;
+      h = logo_w > 0 ? static_cast<int>(static_cast<long long>(logo_h) * w / logo_w) : w;
+    }
+    if (w <= 0 || h <= 0) continue;
+    if (!TvLogoBuildLayer(logo.get(), w, h, layer)) continue;
+    POINT origin{0, 0};
+    ClientToScreen(game, &origin);
+    const int margin_x = ch * 5 / 200;  // 2.5%
+    const int margin_y = ch * 5 / 200;
+    POINT dst{origin.x + cw - w - margin_x, origin.y + margin_y};
+    SIZE size{w, h};
+    POINT src{0, 0};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(hwnd, nullptr, &dst, &size, layer.dc, &src, 0, &blend, ULW_ALPHA);
+    if (!shown) {
+      ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      shown = true;
+      if (!logged_show) {
+        logged_show = true;
+        REXLOG_INFO("MOD TVLOGO: showing top-right watermark during matches");
+      }
+    }
+  }
+}
+
+void TvLogoOnMatchTick() {
+  const char* path = std::getenv("PDC_TV_LOGO");
+  if (path == nullptr || *path == '\0') return;
+  g_tv_logo_tick_until_ms.store(GetTickCount64() + 800, std::memory_order_relaxed);
+  bool expected = false;
+  if (!g_tv_logo_thread_started.compare_exchange_strong(expected, true)) return;
+  std::thread(TvLogoThreadMain, std::string(path)).detach();
+}
+
+void TvLogoSetActive(bool active) {
+  const char* path = std::getenv("PDC_TV_LOGO");
+  if (path == nullptr || *path == '\0') return;
+  g_tv_logo_in_match.store(active, std::memory_order_relaxed);
+  if (active) {
+    TvLogoOnMatchTick();
+  } else {
+    g_tv_logo_tick_until_ms.store(0, std::memory_order_relaxed);
+  }
+}
+
+// Walk-in lifecycle dispatcher (events 1..12): event 1 fires when a match preloads, before
+// the walk-ons; any match lifecycle event marks the TV watermark active.
+REX_DETOUR(sub_82327F38, void, (PPCContext& ctx, u32 event_id)) {
+  TvLogoSetActive(true);
+  original(ctx, event_id);
+}
 
 // XAM export ordinals used for forwarding to the stock SDK implementations.
 constexpr u32 kOrdinalXamUserGetSigninState = 0x0210;
@@ -3278,6 +3541,7 @@ REX_HOOK_RAW(__imp__XAudioSubmitRenderDriverFrame) {
 // PDC_ONLINE_TEST_PLAY=1 overrides the dart's hit byte to a deterministic checkout-aware target
 // so an automated two-window run can finish legs/matches with scripted input.
 REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
+  TvLogoSetActive(true);
   if (g_set_break_active.load(std::memory_order_acquire)) {
     StopSetBreakSong("next set");
   }
@@ -3378,6 +3642,7 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
 // song, so leaving the match during the cutscene doesn't leave it playing over the menu.
 REX_DETOUR(sub_8224C960, void, (PPCContext& ctx)) {
   StopSetBreakSong("music reset");
+  TvLogoSetActive(false);
   original(ctx);
 }
 
@@ -3386,6 +3651,7 @@ REX_DETOUR(sub_8224C960, void, (PPCContext& ctx)) {
 // unless this set ended the match. leg counters (0x82853494/98) are reset here as well;
 // sets (0x828534A4/A8), match-over flag 0x82853241.
 REX_DETOUR(sub_82379E08, void, (PPCContext& ctx)) {
+  TvLogoSetActive(true);
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
   const u32 sets_before = ReadBe32(base, 0x828534A4) + ReadBe32(base, 0x828534A8);
   original(ctx);

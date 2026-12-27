@@ -8,7 +8,7 @@ import re
 import struct
 from pathlib import Path
 
-from . import asura, xctd
+from . import asura, texture, xctd
 
 # 26 character labels from the title's roster table (0x826a54d0 in default.xex).
 # Order: 18 playable pros + 8 custom character slots, alphabetical.
@@ -360,6 +360,200 @@ def swap_dartboard(ctx: GameContext, mod: str, env: str, source: str = "trainer"
         asura.replace_rscf_payload(env_data, target_name, src_raw, source_names[role])
     ctx.write_mod_asset(mod, env_rel, bytes(env_data))
     return [env_rel]
+
+
+def _rscf_index_by_name(chunks, name: str, kind: int | None = None) -> int:
+    low = name.lower()
+    for idx, (_pos, _size, raw) in enumerate(chunks):
+        if raw[:4] != b"FCSR":
+            continue
+        k, _t, _ds, rname, _off = asura.rscf_raw_info(raw)
+        if rname.lower() == low and (kind is None or k == kind):
+            return idx
+    raise ToolkitError(f"RSCF resource not found: {name!r}")
+
+
+def _chunk_index_by_name(chunks, name: str) -> int:
+    for idx, (_pos, _size, raw) in enumerate(chunks):
+        if raw[:4][::-1].decode("latin1") == name:
+            return idx
+    raise ToolkitError(f"chunk not found: {name!r}")
+
+
+def swap_dartboard_model(ctx: GameContext, mod: str, env: str,
+                         source: str = "trainer") -> list[str]:
+    """Swap the arena dartboard's model + material + textures to the trainer board asset."""
+    target_env = normalize_env(env)
+    if target_env == "Frontend.xbox360":
+        raise ToolkitError("Frontend dartboard model swap is not supported; use env_01..env_08")
+    if source.lower() != "trainer":
+        raise ToolkitError(
+            "dartboard-model currently supports --source trainer only (the only other board "
+            "model asset shipped in the game); custom models need the Asura model format")
+    env_rel = ctx.asset_rel(f"Envs/{target_env}")
+    env_data = ctx.read_mod_or_asset_raw(mod, env_rel)
+    src_rel = ctx.asset_rel("Darts/Board_Trainer.asrBE")
+    src_data = ctx.read_asset_raw(src_rel)
+    ech, _ = asura.parse_raw_chunks(env_data)
+    sch, _ = asura.parse_raw_chunks(src_data)
+    replacements: dict[int, list[bytes]] = {}
+
+    # 1) model RSCF payload: keep the resource name "Board_Pro" (the arena level references it).
+    model_idx = _rscf_index_by_name(ech, "Board_Pro", 0)
+    src_model_idx = _rscf_index_by_name(sch, "Board_Trainer", 0)
+    _k, _t, env_ds, env_name, env_off = asura.rscf_raw_info(ech[model_idx][2])
+    _sk, _st, src_ds, _sname, src_off = asura.rscf_raw_info(sch[src_model_idx][2])
+    env_payload = ech[model_idx][2][env_off:env_off + env_ds]
+    src_payload = sch[src_model_idx][2][src_off:src_off + src_ds]
+    if env_ds < 20 or src_ds < 20:
+        raise ToolkitError("unexpected Board_Pro/Board_Trainer model payload")
+    env_mat = struct.unpack_from(">I", env_payload, 16)[0]
+    src_mat = struct.unpack_from(">I", src_payload, 16)[0]
+    replacements[model_idx] = [
+        asura.build_rscf_chunk(ech[model_idx][2], env_name, 0, 10, src_payload)]
+
+    # 2) material entry (MARE): replace the Board_Pro entry with Board_Trainer's 288-byte entry.
+    env_mare_idx = _chunk_index_by_name(ech, "MARE")
+    src_mare_idx = _chunk_index_by_name(sch, "MARE")
+    env_mraw = ech[env_mare_idx][2]
+    src_mraw = sch[src_mare_idx][2]
+    ebody = bytearray(env_mraw[16:])
+    sbody = src_mraw[16:]
+    ecount = struct.unpack_from(">I", ebody, 0)[0]
+    scount = struct.unpack_from(">I", sbody, 0)[0]
+    if ecount == 0 or scount == 0:
+        raise ToolkitError("empty MARE material table")
+    esize = (len(ebody) - 4) // ecount
+    ssize = (len(sbody) - 4) // scount
+    src_entry = None
+    for i in range(scount):
+        off = 4 + i * ssize
+        if struct.unpack_from(">I", sbody, off)[0] == src_mat:
+            src_entry = sbody[off:off + ssize]
+            break
+    if src_entry is None:
+        raise ToolkitError("Board_Trainer material entry not found in MARE")
+    found = False
+    for i in range(ecount):
+        off = 4 + i * esize
+        if struct.unpack_from(">I", ebody, off)[0] == env_mat:
+            if ssize != esize:
+                raise ToolkitError("MARE entry size mismatch")
+            ebody[off:off + esize] = src_entry
+            found = True
+            break
+    if not found:
+        raise ToolkitError("Board_Pro material entry not found in arena MARE")
+    replacements[env_mare_idx] = [env_mraw[:16] + bytes(ebody)]
+
+    # 3) board textures: swap the arena board RSCF resources to the trainer ones (the trainer
+    # material references the trainer texture keys/names, so their RSCFs must exist by name).
+    tex_map = [
+        (r"\graphics\board\board_eclipse_prolg.tga", r"\graphics\board\board_eclipse_trainer_pro.tga"),
+        (r"\graphics\board\board_eclipse_prolg_nrm.tga", r"\graphics\board\board_eclipse_trainer_pro_nrm.tga"),
+        (r"\graphics\board\board_eclipse_prolg_rel.tga", r"\graphics\board\board_eclipse_trainer_pro_rfl.tga"),
+    ]
+    for old_name, new_name in tex_map:
+        tidx = _rscf_index_by_name(ech, old_name, 2)
+        sidx = _rscf_index_by_name(sch, new_name, 2)
+        replacements[tidx] = [sch[sidx][2]]
+
+    out = asura.replace_chunk_indices(env_data, replacements)
+    ctx.write_mod_asset(mod, env_rel, out)
+    return [env_rel]
+
+
+def list_asset_textures(ctx: GameContext, asset: str,
+                        filter_text: str = "") -> list[tuple[str, int, str]]:
+    rel = ctx.asset_rel(asset)
+    data = ctx.read_asset_raw(rel)
+    out = []
+    needle = filter_text.lower()
+    for ref in asura.iter_rscf_resources(data):
+        if ref.kind != 2:
+            continue
+        if needle and needle not in ref.name.lower():
+            continue
+        payload = data[ref.data_offset:ref.data_offset + ref.data_size]
+        out.append((ref.name, ref.data_size, texture.describe_payload(payload)))
+    return out
+
+
+def export_texture(ctx: GameContext, asset: str, name: str, output: str) -> str:
+    rel = ctx.asset_rel(asset)
+    data = ctx.read_asset_raw(rel)
+    ref = asura.find_rscf(data, name)
+    if ref is None:
+        raise ToolkitError(f"texture resource not found in {rel}: {name!r}")
+    payload = data[ref.data_offset:ref.data_offset + ref.data_size]
+    out = Path(output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.suffix.lower() == ".png":
+        if payload[:4] != b"DDS ":
+            raise ToolkitError(
+                f"{ref.name} is {texture.describe_payload(payload)}; PNG export supports DDS "
+                "DXT1/DXT5 textures only (export .dds to copy the raw payload)")
+        w, h, rgba = texture.decode_dds_to_rgba(payload)
+        out.write_bytes(texture.encode_png_rgba(w, h, rgba))
+    else:
+        out.write_bytes(payload)
+    return str(out)
+
+
+def set_texture(ctx: GameContext, mod: str, asset: str, name: str, image_path: str) -> str:
+    rel = ctx.asset_rel(asset)
+    data = bytearray(ctx.read_mod_or_asset_raw(mod, rel))
+    ref = asura.find_rscf(data, name)
+    if ref is None:
+        raise ToolkitError(f"texture resource not found in {rel}: {name!r}")
+    if ref.kind != 2:
+        raise ToolkitError(f"{name!r} is not a texture resource")
+    target = bytes(data[ref.data_offset:ref.data_offset + ref.data_size])
+    if target[:4] != b"DDS ":
+        raise ToolkitError(
+            f"{ref.name} is {texture.describe_payload(target)}; custom import supports DDS "
+            "DXT1/DXT5 textures only (the XPR2 normal/reflection maps are read-only)")
+    tinfo = texture.parse_dds_header(target)
+    src = Path(image_path)
+    if not src.is_file():
+        raise ToolkitError(f"image file not found: {image_path}")
+    raw_in = src.read_bytes()
+    if raw_in[:4] == b"DDS ":
+        iinfo = texture.parse_dds_header(raw_in)
+        if (iinfo.width, iinfo.height, iinfo.fourcc) != (tinfo.width, tinfo.height, tinfo.fourcc):
+            raise ToolkitError(
+                f"DDS must be {tinfo.width}x{tinfo.height} {tinfo.fourcc}, got "
+                f"{iinfo.width}x{iinfo.height} {iinfo.fourcc}")
+        if len(raw_in) != len(target):
+            raise ToolkitError(
+                f"DDS is {len(raw_in)} bytes but the target texture is {len(target)} bytes "
+                f"(keep the same {tinfo.mips} mip levels and format)")
+        new_payload = raw_in
+    elif raw_in[:8] == b"\x89PNG\r\n\x1a\n":
+        w, h, rgba = texture.decode_png_rgba(raw_in)
+        new_payload = texture.encode_dds_like(target, w, h, rgba)
+    else:
+        raise ToolkitError("image must be a PNG or DDS (DXT1/DXT5) file")
+    data[ref.data_offset:ref.data_offset + len(new_payload)] = new_payload
+    ctx.write_mod_asset(mod, rel, bytes(data))
+    return rel
+
+
+def set_tv_logo(ctx: GameContext, mod: str, image_path: str) -> tuple[str, str]:
+    src = Path(image_path)
+    if not src.is_file():
+        raise ToolkitError(f"image file not found: {image_path}")
+    ext = src.suffix.lower()
+    if ext == ".jpeg":
+        ext = ".jpg"
+    if ext not in (".png", ".jpg", ".bmp"):
+        raise ToolkitError("TV logo must be a PNG, JPG or BMP image")
+    rel = f"tv_logo{ext}"
+    ctx.write_mod_asset(mod, rel, src.read_bytes())
+    info = ctx.read_manifest(mod)
+    info["tv_logo"] = rel
+    ctx.write_manifest(mod, info)
+    return rel, str((ctx.mod_path(mod) / rel).resolve())
 
 
 def swap_arena(ctx: GameContext, mod: str, target_env: str, source_env: str,

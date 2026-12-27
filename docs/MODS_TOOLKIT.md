@@ -5,10 +5,11 @@ A dependency-free Python 3.10+ CLI (and interactive wizard) for creating the mod
 anything you create is immediately testable by launching the game.
 
 - Entry point: `tools/pdcmod.py`
-- Library: `tools/pdc_toolkit/` (`lzx.py`, `xctd.py`, `asura.py`, `project.py`)
+- Library: `tools/pdc_toolkit/` (`lzx.py`, `xctd.py`, `asura.py`, `texture.py`, `project.py`)
 - No third-party packages. XCTD decompression is a pure-Python LZX decoder (verified
   byte-identical on the unpacked reference files; expect ~10-20 s for a 20 MB env asset
-  the first time, then cached).
+  the first time, then cached). DDS DXT1/DXT5 decode/encode and PNG read/write are also
+  pure Python (`texture.py`).
 
 ## Quick start
 
@@ -23,6 +24,21 @@ python tools\pdcmod.py character-swap my-mod Taylor A_Jenkins
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
 python tools\pdcmod.py song-setbreak my-mod C:\path\to\setbreak.wav
 python tools\pdcmod.py mods
+```
+
+Textures, dartboard model, scoreboard and TV logo:
+
+```powershell
+# list / export / import textures (DDS DXT1/DXT5 or PNG)
+python tools\pdcmod.py textures Envs/Env_03.xbox360 gr_env_03_stage
+python tools\pdcmod.py texture-get Envs/Env_03.xbox360 \graphics\board\board_eclipse_prolg.tga board.png
+python tools\pdcmod.py texture-set my-mod Envs/Env_03.xbox360 \graphics\board\board_eclipse_prolg.tga board.png
+python tools\pdcmod.py texture-set my-mod Envs/Env_03.xbox360 \graphics\environments\env_02\gr_env_02_dartsurround_01.tga surround.png
+python tools\pdcmod.py texture-set my-mod GUIMenu/Hud.guiBE \graphics\menus\hud\scorebar_texture.tga scorebar.png
+# swap the board model/material/textures to the trainer board
+python tools\pdcmod.py dartboard-model my-mod 3 --source trainer
+# top-right TV-channel watermark during matches
+python tools\pdcmod.py tv-logo my-mod logo.png
 ```
 
 To target the repository's own extracted assets (`C:\pdc-protour\assets` + `mods/`) for
@@ -77,6 +93,11 @@ python tools\pdcmod.py wizard
 | `text-set MOD KEY VALUE [--file FILE]` | Put an edited raw HTXT file into the mod. Arbitrary new lengths are supported. |
 | `character-swap MOD TARGET SOURCE [--no-walkin]` | Make roster slot `TARGET` use `SOURCE`'s model and walk-in animation files. |
 | `dartboard-swap MOD ENV [--source trainer\|ENV]` | Patch the three board textures inside `Envs/env_XX.xbox360` (raw env saved in the mod). `ENV` accepts `env_03`, `3`, `03`. `--source trainer` uses `Darts/Board_Trainer.asrBE`; another env copies its board textures. |
+| `dartboard-model MOD ENV [--source trainer]` | Swap the arena dartboard model/material/textures to the trainer board bundle, keeping the arena resource name `Board_Pro` (RSCF payload + `MARE` material entry + trainer texture resources). Currently supports `trainer` only; custom mesh import needs an Asura model converter. |
+| `textures ASSET [FILTER]` | List RSCF kind-2 texture resources inside a game asset (env, GUI, character) with DDS size/format/mips or `XPR2` marker. |
+| `texture-get ASSET NAME OUT` | Export a texture resource. `OUT.dds` writes the raw payload (any format); `OUT.png` decodes DDS DXT1/DXT5 to 8-bit RGBA PNG. |
+| `texture-set MOD ASSET NAME IMAGE` | Replace a texture resource in a mod from a PNG (8-bit non-interlaced RGB/RGBA) or DDS (DXT1/DXT5). The target must be a DDS texture with the same dimensions/format/mip count; `XPR2` maps are read-only. Works on env files and `GUIMenu/Hud.guiBE` (scorebar). |
+| `tv-logo MOD IMAGE` | Copy a PNG/JPG/BMP watermark into the mod (`tv_logo.<ext>`) and set `"tv_logo"` in `mod.json`; shown at top-right during walk-ons/matches (hidden in menus). |
 | `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
 | `fmv-swap MOD NAME FILE.bik` | Replace `FMV/NAME.bik` (e.g. `OG_logo`, `PDC_logo`, `Redoubt`). |
 | `song-swap MOD TARGET_STREAM SOURCE_STREAM` | Rebuild `StreamingSounds.asrBE` with TARGET's payload replaced by another existing stream's audio (no XMA2 encoder needed). |
@@ -185,6 +206,11 @@ reports errors from the toolkit in the footer.
   payload) is used automatically, in offline and online matches.
 - `character-swap` and `dartboard-swap` produce the same overlays that were verified
   in-game (see `docs/MODS.md`).
+- `dartboard-model` (trainer) reproduces the verified model/material/texture swap
+  byte-for-byte; `texture-set` with PNG/DDS changed the dartboard, arena backdrop, dartboard
+  surround (`gr_env_02_dartsurround_01.tga`) and HUD scoreboard (`scorebar_texture.tga`) in
+  match screenshots; `tv-logo` + `mod.json` showed the top-right watermark in walk-ons and
+  gameplay and hid it in the main menu (`.tools/showcase_run/`).
 - `song-swap` / `ASTS` round-trip is byte-identical when unchanged.
 
 ## Limits / next iterations
@@ -198,5 +224,14 @@ reports errors from the toolkit in the footer.
   All can be overlaid manually or extended with new toolkit commands later.
 - `dartboard-swap` targets `env_01..08` (not `Frontend.xbox360` yet); `arena-swap` does
   not rewrite tournament/venue text tables automatically.
+- `texture-get`/`texture-set` support DDS DXT1/DXT5 and 8-bit non-interlaced PNG only;
+  `XPR2` normal/reflection maps are listed but not editable. The pure-Python encoder is
+  slow for 2048x2048 textures (about 1-2 minutes for the 12-mip board; pre-encoded DDS
+  import is instant).
+- `dartboard-model` currently supports only `--source trainer` (the game's second board
+  asset); arbitrary custom meshes are not convertible yet.
+- `tv-logo` is a client-side topmost layered window (borderless/windowed verified,
+  exclusive fullscreen untested; PrintWindow of the game alone omits it, use a desktop/screen
+  capture). It is not synced across online clients.
 - No XCTD recompression (the game reads raw assets, so it is not needed; raw env files
   are large).

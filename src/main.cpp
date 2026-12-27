@@ -234,6 +234,34 @@ class PdcProtourApp : public rex::app::TitleApp {
       }
     }
 
+    // Optional mod manifest feature: first active mod with "tv_logo" supplies a PNG/JPG/BMP
+    // image drawn as a host-side TV-channel watermark in the top-right corner during matches.
+    // An existing PDC_TV_LOGO environment variable wins.
+    if (const char* existing_logo = std::getenv("PDC_TV_LOGO");
+        existing_logo == nullptr || *existing_logo == '\0') {
+      for (const auto& mod : mods) {
+        std::ifstream in(mod / "mod.json", std::ios::binary);
+        if (!in) {
+          continue;
+        }
+        const std::string text((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+        const std::string rel = JsonStringValue(text, "tv_logo");
+        if (rel.empty()) {
+          continue;
+        }
+        const std::filesystem::path logo = mod / std::filesystem::path(rel);
+        std::error_code logo_ec;
+        if (!std::filesystem::is_regular_file(logo, logo_ec)) {
+          REXLOG_WARN("mods: '{}' declares missing tv_logo '{}'", mod.filename().string(), rel);
+          continue;
+        }
+        _putenv_s("PDC_TV_LOGO", logo.string().c_str());
+        REXLOG_INFO("mods: tv logo from '{}' -> {}", mod.filename().string(), logo.string());
+        break;
+      }
+    }
+
     // The title's statically linked XMountUtilityDrive() links cache: to \Device\cache0, but
     // the SDK has no filesystem behind that device: every cache:\$cache$\... open fails and
     // the Asura engine silently falls back to the uncompressed disc files. Put a writable

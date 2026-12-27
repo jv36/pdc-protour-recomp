@@ -172,6 +172,138 @@ def replace_rscf_payload(dst: bytearray, dst_name: str,
     dst[a.data_offset:a.data_offset + a.data_size] = src_bytes
 
 
+# --------------------------------------------------------------------------- archive edits
+
+def iter_rscf_resources(data: bytes | bytearray | memoryview) -> list[RscfRef]:
+    """Return every RSCF resource in archive order."""
+    result: list[RscfRef] = []
+    for chunk in iter_chunks(data):
+        if chunk.name != "RSCF" or chunk.body_offset + 12 > len(data):
+            continue
+        kind, dtype, dsize = struct.unpack_from(">III", data, chunk.body_offset)
+        name_start = chunk.body_offset + 12
+        end = bytes(data).find(b"\0", name_start, min(chunk.body_end, name_start + 512))
+        if end < 0:
+            continue
+        rname = bytes(data[name_start:end]).decode("latin1")
+        name_len = (end - name_start + 1 + 3) & ~3
+        result.append(RscfRef(chunk, rname, kind, dtype, dsize, name_start + name_len))
+    return result
+
+
+def parse_raw_chunks(data: bytes | bytearray | memoryview):
+    """Split an Asura archive into (chunks, tail): chunks are (pos, size, raw bytes)."""
+    if bytes(data[:8]) != ASURA_MAGIC:
+        raise AsuraError("not an Asura archive (missing 'Asura   ' magic)")
+    chunks: list[tuple[int, int, bytes]] = []
+    pos = 8
+    n = len(data)
+    while pos + 4 <= n:
+        if bytes(data[pos:pos + 4]) == b"\0\0\0\0":
+            break
+        if pos + 16 > n:
+            raise AsuraError(f"truncated chunk header at {pos:#x}")
+        size = struct.unpack_from(">I", data, pos + 4)[0]
+        if size < 16 or pos + size > n:
+            raise AsuraError(f"invalid chunk size {size} at {pos:#x}")
+        chunks.append((pos, size, bytes(data[pos:pos + size])))
+        pos += size
+    return chunks, bytes(data[pos:])
+
+
+def rscf_raw_info(raw: bytes | bytearray | memoryview) -> tuple[int, int, int, str, int]:
+    """Parse a raw RSCF chunk (header included): (kind, dtype, data_size, name, data_offset)."""
+    if bytes(raw[:4]) != b"FCSR":
+        raise AsuraError("not an RSCF chunk")
+    kind, dtype, dsize = struct.unpack_from(">III", raw, 16)
+    name_start = 28
+    end = bytes(raw).find(b"\0", name_start, min(len(raw), name_start + 512))
+    if end < 0:
+        raise AsuraError("unterminated RSCF resource name")
+    name = bytes(raw[name_start:end]).decode("latin1")
+    name_len = (end - name_start + 1 + 3) & ~3
+    data_off = name_start + name_len
+    if data_off + dsize > len(raw):
+        raise AsuraError(f"RSCF payload out of range: {name!r}")
+    return kind, dtype, dsize, name, data_off
+
+
+def build_rscf_chunk(template_raw: bytes, name: str, kind: int, dtype: int,
+                     payload: bytes) -> bytes:
+    major, minor = struct.unpack_from(">II", template_raw, 8)
+    nb = name.encode("latin1") + b"\0"
+    nb += b"\0" * ((-len(nb)) % 4)
+    body = struct.pack(">III", kind, dtype, len(payload)) + nb + payload
+    size = 16 + len(body)
+    return b"FCSR" + struct.pack(">III", size, major, minor) + body
+
+
+def replace_chunk_indices(data: bytes, replacements: dict[int, list[bytes]]) -> bytes:
+    """Replace raw chunk indices (allowing resizes/renames) and fix RSFL target offsets."""
+    chunks, tail = parse_raw_chunks(data)
+    old_to_new: dict[int, int] = {}
+    cur = 8
+    for idx, (pos, size, _raw) in enumerate(chunks):
+        repl = replacements.get(idx)
+        if repl is not None:
+            if repl:
+                old_to_new[pos] = cur
+            cur += sum(len(r) for r in repl)
+        else:
+            old_to_new[pos] = cur
+            cur += size
+    result = bytearray(b"Asura   ")
+    for idx, (pos, size, raw) in enumerate(chunks):
+        repl = replacements.get(idx)
+        items = repl if repl is not None else [raw]
+        for nr in items:
+            if nr[:4] == b"LFSR":  # RSFL chunk id reversed on disk
+                body = bytearray(nr[16:])
+                count = struct.unpack_from(">I", body, 0)[0]
+                p = 4
+                for _ in range(count):
+                    z = body.find(b"\0", p)
+                    if z < 0:
+                        raise AsuraError("truncated RSFL entry")
+                    p = z + 1
+                    while p % 4:
+                        p += 1
+                    stored, _sz, _flags = struct.unpack_from("<III", body, p)
+                    old_target = stored + size
+                    if old_target not in old_to_new:
+                        raise AsuraError(
+                            f"RSFL target {old_target:#x} was removed or is not a chunk start")
+                    new_stored = old_to_new[old_target] - len(nr)
+                    struct.pack_into("<I", body, p, new_stored)
+                    p += 12
+                nr = nr[:16] + bytes(body)
+            result += nr
+    result += tail
+    return bytes(result)
+
+
+def replace_rscf_payload_resized(data: bytes, name: str, payload: bytes,
+                                 keep_name: bool = True,
+                                 new_name: str | None = None) -> bytes:
+    """Replace an RSCF payload, resizing the archive and fixing RSFL offsets if needed."""
+    chunks, _tail = parse_raw_chunks(data)
+    target_idx = None
+    for idx, (pos, size, raw) in enumerate(chunks):
+        if raw[:4] != b"FCSR":
+            continue
+        _kind, _dtype, _dsize, rname, _off = rscf_raw_info(raw)
+        if rname.lower() == name.lower():
+            target_idx = idx
+            break
+    if target_idx is None:
+        raise AsuraError(f"RSCF resource not found: {name!r}")
+    _pos, _size, raw = chunks[target_idx]
+    kind, dtype, _dsize, rname, _off = rscf_raw_info(raw)
+    out_name = rname if keep_name else (new_name if new_name is not None else rname)
+    new_raw = build_rscf_chunk(raw, out_name, kind, dtype, payload)
+    return replace_chunk_indices(data, {target_idx: [new_raw]})
+
+
 class HText:
     """Editable view of an HTXT localized-text chunk (Text/Menu|Network)."""
 

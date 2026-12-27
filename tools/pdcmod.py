@@ -220,6 +220,43 @@ def cmd_dartboard_swap(ctx: GameContext, args) -> int:
     return 0
 
 
+def cmd_dartboard_model(ctx: GameContext, args) -> int:
+    files = project.swap_dartboard_model(ctx, args.mod, args.env, args.source)
+    for f in files:
+        print(f"wrote {ctx.mod_path(args.mod) / f}")
+    print("dartboard model/material/textures swapped to the trainer board asset "
+          "(Board_Pro resource name preserved)")
+    return 0
+
+
+def cmd_textures(ctx: GameContext, args) -> int:
+    rows = project.list_asset_textures(ctx, args.asset, args.filter or "")
+    for name, size, info in rows:
+        print(f"{size:>9}  {info:44s}  {name}")
+    print(f"{len(rows)} texture(s) in {args.asset}")
+    return 0
+
+
+def cmd_texture_get(ctx: GameContext, args) -> int:
+    path = project.export_texture(ctx, args.asset, args.name, args.output)
+    print(f"exported {args.name} -> {path}")
+    return 0
+
+
+def cmd_texture_set(ctx: GameContext, args) -> int:
+    print(f"importing {args.image} -> {args.name} ...", flush=True)
+    rel = project.set_texture(ctx, args.mod, args.asset, args.name, args.image)
+    print(f"replaced texture {args.name} in {ctx.mod_path(args.mod) / rel} from {args.image}")
+    return 0
+
+
+def cmd_tv_logo(ctx: GameContext, args) -> int:
+    rel, full = project.set_tv_logo(ctx, args.mod, args.image)
+    print(f"TV logo set in mod '{args.mod}': {rel} ({full})")
+    print("The game draws it top-right during matches (mod.json 'tv_logo'; PNG/JPG/BMP).")
+    return 0
+
+
 def cmd_arena_swap(ctx: GameContext, args) -> int:
     files = project.swap_arena(ctx, args.mod, args.target, args.source,
                                loading_screen=args.loading_screen)
@@ -428,6 +465,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("env", help="arena env (env_03, 3, Envs/env_03.xbox360)")
     p.add_argument("--source", default="trainer", help="'trainer' or another env (e.g. env_01)")
     p.set_defaults(func=cmd_dartboard_swap)
+
+    p = sub.add_parser("dartboard-model",
+                       help="swap an arena dartboard's model + material + textures to the trainer board")
+    p.add_argument("mod")
+    p.add_argument("env", help="arena env (env_03, 3, Envs/env_03.xbox360)")
+    p.add_argument("--source", default="trainer", help="model source (currently only 'trainer')")
+    p.set_defaults(func=cmd_dartboard_model)
+
+    p = sub.add_parser("textures", help="list texture resources inside an asset")
+    p.add_argument("asset", help="asset path (e.g. Envs/env_03.xbox360, GUIMenu/Hud.guiBE)")
+    p.add_argument("filter", nargs="?", default="", help="substring filter on texture name")
+    p.set_defaults(func=cmd_textures)
+
+    p = sub.add_parser("texture-get", help="export a texture resource as DDS or PNG")
+    p.add_argument("asset")
+    p.add_argument("name", help="RSCF texture name (e.g. \\\\graphics\\\\board\\\\board_eclipse_prolg.tga)")
+    p.add_argument("output", help="output .dds or .png file")
+    p.set_defaults(func=cmd_texture_get)
+
+    p = sub.add_parser("texture-set", help="replace a texture resource in a mod from PNG or DDS")
+    p.add_argument("mod")
+    p.add_argument("asset")
+    p.add_argument("name", help="RSCF texture name")
+    p.add_argument("image", help="PNG or DDS (DXT1/DXT5) file matching the target size/format")
+    p.set_defaults(func=cmd_texture_set)
+
+    p = sub.add_parser("tv-logo", help="set a top-right TV-channel watermark image for matches")
+    p.add_argument("mod")
+    p.add_argument("image", help="PNG (with alpha recommended), JPG or BMP image")
+    p.set_defaults(func=cmd_tv_logo)
 
     p = sub.add_parser("arena-swap", help="replace an arena env with another env's level")
     p.add_argument("mod")
