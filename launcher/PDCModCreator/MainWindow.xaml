@@ -594,7 +594,7 @@
                     <StackPanel Margin="0,0,6,0">
                         <TextBlock Text="Characters" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
                                    Margin="0,0,0,2"/>
-                        <TextBlock Text="Add new playable roster characters (real roster entries usable in every mode, including online). Reuses the in-game custom body models with an editable shirt texture and walkout song."
+                        <TextBlock Text="Add new playable roster characters (real roster entries usable in every mode, including online). Reuses the in-game custom body models with selectable body, skin tone, hair and eyeballs, editable face/arms/shirt textures and a walkout song."
                                    Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,8"/>
 
                         <Grid Margin="0,0,0,7">
@@ -648,11 +648,33 @@
                             </StackPanel>
                             <StackPanel Grid.Column="2">
                                 <TextBlock Text="Body model" Style="{StaticResource SmallLabel}"/>
-                                <ComboBox x:Name="CharacterBodyBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                                <ComboBox x:Name="CharacterBodyBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"
+                                          SelectionChanged="CharacterBodyBox_SelectionChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Column="4">
                                 <TextBlock Text="Shirt" Style="{StaticResource SmallLabel}"/>
                                 <ComboBox x:Name="CharacterShirtBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="1.5*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Skin tone" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="CharacterSkinBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Hair style" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="CharacterHairBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="Eyeballs" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="CharacterEyeballBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
                             </StackPanel>
                         </Grid>
                         <Grid Margin="0,0,0,7">
@@ -689,6 +711,43 @@
                                    FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="2,4,0,0"/>
 
                         <Border Height="1" Background="#DDDDDD" Margin="0,8,0,8"/>
+                        <TextBlock Text="Face / skin texture (head &amp; arms)" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="Edit the character's face/head or arms texture: export the current diffuse as a PNG guide, paint it, then import a PNG or matching DXT1/DXT5 DDS of the same size (head/arms are 1024x1024 on the stock bodies)."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.1*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Part" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="CharacterSkinPartBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <Button Grid.Column="2" x:Name="ChooseCharacterSkinButton" Content="Choose PNG/DDS&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11" VerticalAlignment="Bottom"
+                                    Click="ChooseCharacterSkinButton_Click"/>
+                            <Button Grid.Column="4" x:Name="ExportCharacterSkinButton" Content="Export guide PNG&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11" VerticalAlignment="Bottom"
+                                    Click="ExportCharacterSkinButton_Click"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" x:Name="CharacterSkinFileText" Text="Skin image: none selected"
+                                       Foreground="#666666" FontSize="10.5" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <Button Grid.Column="2" x:Name="SetCharacterSkinButton" Content="Import skin texture"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11" Width="150"
+                                    Click="SetCharacterSkinButton_Click"/>
+                        </Grid>
+
+                        <Border Height="1" Background="#DDDDDD" Margin="0,4,0,8"/>
                         <TextBlock Text="Shirt texture (diffuse)" Style="{StaticResource SectionTitle}"/>
                         <TextBlock Text="Export the current shirt texture as an editing guide PNG, edit it, then import a PNG (or matching DXT1/DXT5 DDS) of the same size."
                                    Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>

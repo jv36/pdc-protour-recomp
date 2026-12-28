@@ -28,6 +28,14 @@ public partial class MainWindow : Window
         "10", "11", "12", "13", "14", "15", "16", "17",
     };
 
+    private static readonly string[] CharacterSkins = { "01", "02", "03" };
+    private static readonly string[] CharacterMaleHairs =
+        Enumerable.Range(0, 17).Select(i => $"Hair_Male_{i:00}").ToArray();
+    private static readonly string[] CharacterFemHairs =
+        Enumerable.Range(1, 15).Select(i => $"Fem_Hair_{i:00}").ToArray();
+    private static readonly string[] CharacterEyeballs = { "01", "02", "03", "04" };
+    private static readonly string[] CharacterSkinParts = { "Head (face)", "Arms" };
+
     private sealed class CharacterEntry
     {
         public string Id { get; set; } = "";
@@ -37,7 +45,12 @@ public partial class MainWindow : Window
         public string Nickname { get; set; } = "";
         public string Body { get; set; } = "Cust_Man_00";
         public string Shirt { get; set; } = "05";
+        public string SkinAsset { get; set; } = "";
+        public string HairAsset { get; set; } = "";
+        public string EyeballAsset { get; set; } = "";
         public string ShirtTexture { get; set; } = "";
+        public string SkinHeadTexture { get; set; } = "";
+        public string SkinArmsTexture { get; set; } = "";
         public string WalkoutSong { get; set; } = "";
         public int Rank { get; set; } = 50;
         public double Average { get; set; } = 90.0;
@@ -138,6 +151,7 @@ public partial class MainWindow : Window
     private string? _selectedTextureFile;
     private string? _selectedTvLogoFile;
     private string? _selectedCharacterShirtFile;
+    private string? _selectedCharacterSkinFile;
     private string? _selectedCharacterWavFile;
     private bool _loadingCharacter;
     private List<CharacterEntry> _characters = new();
@@ -180,6 +194,9 @@ public partial class MainWindow : Window
         TextureEnvBox.ItemsSource = EnvNames;
         CharacterBodyBox.ItemsSource = CharacterBodies;
         CharacterShirtBox.ItemsSource = CharacterShirts;
+        CharacterSkinBox.ItemsSource = CharacterSkins;
+        CharacterEyeballBox.ItemsSource = CharacterEyeballs;
+        CharacterSkinPartBox.ItemsSource = CharacterSkinParts;
 
         CharTargetBox.SelectedItem = "Taylor";
         CharSourceBox.SelectedItem = "A_Jenkins";
@@ -193,6 +210,10 @@ public partial class MainWindow : Window
         TextureEnvBox.SelectedItem = "env_03";
         CharacterBodyBox.SelectedItem = "Cust_Man_00";
         CharacterShirtBox.SelectedItem = "05";
+        CharacterSkinBox.SelectedItem = "01";
+        CharacterEyeballBox.SelectedItem = "01";
+        CharacterSkinPartBox.SelectedIndex = 0;
+        PopulateHairItems("Hair_Male_00");
         ClearCharacterFields();
 
         ModsPathText.Text = _modsDir;
@@ -368,7 +389,7 @@ public partial class MainWindow : Window
             CreatorTab.Text => 668,
             CreatorTab.Graphics => 615,
             CreatorTab.Textures => 770,
-            CreatorTab.Characters => 830,
+            CreatorTab.Characters => 900,
             CreatorTab.Audio => 612,
             _ => 600,
         };
@@ -993,7 +1014,12 @@ public partial class MainWindow : Window
                                 Nickname = JStr(el, "nickname"),
                                 Body = JStr(el, "body", "Cust_Man_00"),
                                 Shirt = JStr(el, "shirt", "05").PadLeft(2, '0'),
+                                SkinAsset = JStr(el, "skin_asset"),
+                                HairAsset = JStr(el, "hair_asset"),
+                                EyeballAsset = JStr(el, "eyeball_asset"),
                                 ShirtTexture = JStr(el, "shirt_texture"),
+                                SkinHeadTexture = JStr(el, "skin_head_texture"),
+                                SkinArmsTexture = JStr(el, "skin_arms_texture"),
                                 WalkoutSong = JStr(el, "walkout_song"),
                                 Rank = JInt(el, "rank", 50),
                                 Average = JDouble(el, "average", 90.0),
@@ -1024,11 +1050,39 @@ public partial class MainWindow : Window
         else ClearCharacterFields();
     }
 
+    private static string LastTwoDigits(string s)
+    {
+        if (s.Length >= 2 && char.IsDigit(s[^1]) && char.IsDigit(s[^2]))
+            return s[^2..];
+        return "";
+    }
+
+    private void PopulateHairItems(string? selected)
+    {
+        if (CharacterHairBox == null) return;
+        var body = CharacterBodyBox?.SelectedItem as string ?? "Cust_Man_00";
+        var female = body.StartsWith("Cust_Fem_", StringComparison.OrdinalIgnoreCase);
+        var items = female ? CharacterFemHairs : CharacterMaleHairs;
+        CharacterHairBox.ItemsSource = items;
+        if (!string.IsNullOrWhiteSpace(selected) && items.Contains(selected))
+            CharacterHairBox.SelectedItem = selected;
+        else
+            CharacterHairBox.SelectedItem = female ? "Fem_Hair_01" : "Hair_Male_00";
+    }
+
+    private void CharacterBodyBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _initializing || _loadingCharacter) return;
+        PopulateHairItems(CharacterHairBox?.SelectedItem as string);
+    }
+
     private void ClearCharacterFiles()
     {
         _selectedCharacterShirtFile = null;
+        _selectedCharacterSkinFile = null;
         _selectedCharacterWavFile = null;
         if (CharacterShirtFileText != null) CharacterShirtFileText.Text = "Shirt image: none selected";
+        if (CharacterSkinFileText != null) CharacterSkinFileText.Text = "Skin image: none selected";
         if (CharacterWavFileText != null) CharacterWavFileText.Text = "Walkout WAV: none selected";
     }
 
@@ -1042,6 +1096,10 @@ public partial class MainWindow : Window
         CharacterNationalityBox.Text = "0";
         CharacterBodyBox.SelectedItem = "Cust_Man_00";
         CharacterShirtBox.SelectedItem = "05";
+        CharacterSkinBox.SelectedItem = "01";
+        CharacterEyeballBox.SelectedItem = "01";
+        CharacterSkinPartBox.SelectedIndex = 0;
+        PopulateHairItems("Hair_Male_00");
         CharacterInfoText.Text = "New character (not saved yet)";
         ClearCharacterFiles();
     }
@@ -1057,13 +1115,25 @@ public partial class MainWindow : Window
         CharacterAverageBox.Text = c.Average.ToString("0.###", CultureInfo.InvariantCulture);
         CharacterWeightBox.Text = c.Weight.ToString(CultureInfo.InvariantCulture);
         CharacterNationalityBox.Text = c.Nationality.ToString(CultureInfo.InvariantCulture);
-        CharacterBodyBox.SelectedItem = CharacterBodies.Contains(c.Body) ? c.Body : "Cust_Man_00";
+        var body = CharacterBodies.Contains(c.Body) ? c.Body : "Cust_Man_00";
+        CharacterBodyBox.SelectedItem = body;
+        var skin = LastTwoDigits(c.SkinAsset);
+        CharacterSkinBox.SelectedItem = CharacterSkins.Contains(skin) ? skin : "01";
+        PopulateHairItems(c.HairAsset);
+        var eyes = LastTwoDigits(c.EyeballAsset);
+        CharacterEyeballBox.SelectedItem = CharacterEyeballs.Contains(eyes) ? eyes : "01";
         var shirt = c.Shirt.PadLeft(2, '0');
         CharacterShirtBox.SelectedItem = CharacterShirts.Contains(shirt) ? shirt : "05";
+        CharacterSkinPartBox.SelectedIndex = 0;
         _loadingCharacter = false;
         var tex = string.IsNullOrWhiteSpace(c.ShirtTexture) ? "stock" : c.ShirtTexture;
+        var face = string.IsNullOrWhiteSpace(c.SkinHeadTexture) ? "stock" : c.SkinHeadTexture;
+        var arms = string.IsNullOrWhiteSpace(c.SkinArmsTexture) ? "stock" : c.SkinArmsTexture;
         var song = string.IsNullOrWhiteSpace(c.WalkoutSong) ? "default walk-in" : c.WalkoutSong;
-        CharacterInfoText.Text = $"Body {c.Body} · base shirt {shirt} · shirt texture: {tex} · walkout: {song}";
+        var hair = CharacterHairBox.SelectedItem as string ?? "";
+        CharacterInfoText.Text =
+            $"Body {body} · skin {CharacterSkinBox.SelectedItem} · hair {hair} · eyes {CharacterEyeballBox.SelectedItem} · " +
+            $"shirt {shirt} · face tex: {face} · arms tex: {arms} · shirt tex: {tex} · walkout: {song}";
         ClearCharacterFiles();
     }
 
@@ -1110,28 +1180,46 @@ public partial class MainWindow : Window
         }
         var body = CharacterBodyBox.SelectedItem as string ?? "Cust_Man_00";
         var shirt = CharacterShirtBox.SelectedItem as string ?? "05";
+        var skin = CharacterSkinBox.SelectedItem as string ?? "01";
+        var hair = CharacterHairBox.SelectedItem as string
+                   ?? (body.StartsWith("Cust_Fem_", StringComparison.OrdinalIgnoreCase)
+                       ? "Fem_Hair_01" : "Hair_Male_00");
+        var eyeballs = CharacterEyeballBox.SelectedItem as string ?? "01";
+        var eyePrefix = body.StartsWith("Cust_Fem_", StringComparison.OrdinalIgnoreCase)
+            ? "Cust_Fem_eyeball_" : "Cust_Man_eyeball_";
         var args = new List<string>
         {
             "character-add", _currentMod, id, "--no-activate",
             "--first", first, "--last", last, "--nickname", CharacterNickBox.Text.Trim(),
             "--body", body, "--shirt", shirt,
+            "--skin-asset", $"{body}_Skin_{skin}",
+            "--hair-asset", hair,
+            "--eyeball-asset", $"{eyePrefix}{eyeballs}",
             "--rank", rank.ToString(CultureInfo.InvariantCulture),
             "--average", average.ToString(CultureInfo.InvariantCulture),
             "--weight", weight.ToString(CultureInfo.InvariantCulture),
             "--nationality", nationality.ToString(CultureInfo.InvariantCulture),
         };
         var shirtFile = _selectedCharacterShirtFile;
+        var skinFile = _selectedCharacterSkinFile;
         var wavFile = _selectedCharacterWavFile;
-        if (!string.IsNullOrWhiteSpace(shirtFile) && File.Exists(shirtFile))
+        var hasShirtFile = !string.IsNullOrWhiteSpace(shirtFile) && File.Exists(shirtFile);
+        var hasSkinFile = !string.IsNullOrWhiteSpace(skinFile) && File.Exists(skinFile);
+        if (hasShirtFile)
         {
-            args.Add("--shirt-texture"); args.Add(shirtFile);
+            args.Add("--shirt-texture"); args.Add(shirtFile!);
+        }
+        if (hasSkinFile)
+        {
+            var skinFlag = CharacterSkinPartBox.SelectedIndex == 1 ? "--arms-texture" : "--face-texture";
+            args.Add(skinFlag); args.Add(skinFile!);
         }
         if (!string.IsNullOrWhiteSpace(wavFile) && File.Exists(wavFile))
         {
             args.Add("--walkout"); args.Add(wavFile);
         }
-        var busy = shirtFile != null && File.Exists(shirtFile)
-            ? "Saving character and encoding shirt texture..." : "Saving character...";
+        var busy = hasShirtFile || hasSkinFile
+            ? "Saving character and encoding texture(s)..." : "Saving character...";
         var result = await RunToolAsync(busy, args.ToArray());
         if (result is { Ok: true })
         {
@@ -1189,6 +1277,62 @@ public partial class MainWindow : Window
         {
             LoadCharacters(id);
             SetStatus($"Shirt texture updated for '{id}' in '{_currentMod}'.");
+        }
+        else ShowToolResult(result, "");
+    }
+
+    private static string CharacterSkinPartName(int index) => index == 1 ? "arms" : "head";
+
+    private void ChooseCharacterSkinButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose head/face or arms texture (PNG or DDS)",
+            Filter = "Images (*.png;*.dds)|*.png;*.dds|PNG image (*.png)|*.png|DDS texture (*.dds)|*.dds|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        _selectedCharacterSkinFile = dlg.FileName;
+        CharacterSkinFileText.Text = "Skin image: " + Path.GetFileName(dlg.FileName);
+        CharacterSkinFileText.ToolTip = dlg.FileName;
+    }
+
+    private async void ExportCharacterSkinButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0) { SetStatus("Select a character or enter its ID first."); return; }
+        var part = CharacterSkinPartName(CharacterSkinPartBox.SelectedIndex);
+        var dlg = new SaveFileDialog
+        {
+            Title = $"Export {part} texture as PNG (editing guide)",
+            Filter = "PNG image (*.png)|*.png",
+            FileName = $"{id}_{part}.png",
+            DefaultExt = ".png",
+            AddExtension = true,
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var result = await RunToolAsync($"Exporting {part} texture...",
+            "character-skin-export", _currentMod, id, part, dlg.FileName);
+        ShowToolResult(result, result is { Ok: true } ? $"Exported {part} texture: {dlg.FileName}" : "");
+    }
+
+    private async void SetCharacterSkinButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0) { SetStatus("Select a character or enter its ID first."); return; }
+        if (string.IsNullOrWhiteSpace(_selectedCharacterSkinFile) || !File.Exists(_selectedCharacterSkinFile))
+        {
+            SetStatus("Choose a head/face or arms PNG or DDS first.");
+            return;
+        }
+        var part = CharacterSkinPartName(CharacterSkinPartBox.SelectedIndex);
+        var result = await RunToolAsync($"Encoding {part} texture (DXT5)...",
+            "character-skin-texture", _currentMod, id, part, _selectedCharacterSkinFile);
+        if (result is { Ok: true })
+        {
+            LoadCharacters(id);
+            SetStatus($"{char.ToUpperInvariant(part[0])}{part[1..]} texture updated for '{id}' in '{_currentMod}'.");
         }
         else ShowToolResult(result, "");
     }

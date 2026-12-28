@@ -3794,18 +3794,30 @@ struct NewCharacterDef {
   std::string last;
   std::string nickname;
   std::string body;       // custom body asset family, e.g. Cust_Man_00
+  std::string skin_asset;    // base skin archive, e.g. Cust_Man_00_Skin_02
+  std::string hair_asset;    // stock hair asset, e.g. Hair_Male_11 / Fem_Hair_03
+  std::string eyeball_asset; // stock eyeball asset, e.g. Cust_Man_eyeball_01
   std::string walkout_song;
   std::string base_pro;
   int body_index = 0;     // 0..5 Cust_Man_00..05, 6..7 Cust_Fem_00..01
   int shirt_index = 0;    // desired built-in shirt variant index 0..16
   int lookup_shirt_index = 0;  // actual stock shirt variant used for hash mapping
+  int skin_index = 0;          // desired skin tone variant index 0..2
+  int lookup_skin_index = 0;   // actual stock skin variant used for hash mapping
+  int hair_index = 0;          // appearance bitfield hair / eyeball / glasses indices
+  int eyeball_index = 0;
+  int glasses_index = 0;
+  bool use_custom_skin = false;
   u32 stock_shirt_key = 0;
   u32 custom_shirt_key = 0;
   u32 stock_body_key = 0;
   u32 custom_body_key = 0;
   u32 stock_walkin_key = 0;
   u32 custom_walkin_key = 0;
+  u32 stock_skin_key = 0;
+  u32 custom_skin_key = 0;
   u32 shirt_name_node = 0;
+  u32 skin_name_node = 0;
   int rank = 50;
   int weight = 24;
   int nationality = 0;
@@ -3863,6 +3875,42 @@ int ParseShirtVariantIndex(const std::string& shirt, const std::string& shirt_as
     return value - 1;
   }
   return 4;  // default built-in shirt variant 05
+}
+
+// Extract the decimal suffix after a known asset-name prefix (e.g. "Hair_Male_11" -> 11).
+int AssetNameSuffix(const std::string& asset, const char* prefix) {
+  const std::string p(prefix);
+  if (asset.size() <= p.size() || asset.compare(0, p.size(), p) != 0) return -1;
+  int value = 0;
+  if (std::sscanf(asset.c_str() + p.size(), "%d", &value) != 1) return -1;
+  return value;
+}
+
+int ParseSkinToneIndex(const std::string& skin_asset) {
+  const size_t pos = skin_asset.rfind("Skin_");
+  if (pos != std::string::npos) {
+    int value = 0;
+    if (std::sscanf(skin_asset.c_str() + pos + 5, "%d", &value) == 1 && value >= 1 &&
+        value <= 3) {
+      return value - 1;
+    }
+  }
+  return 0;
+}
+
+int ParseHairIndex(const std::string& hair_asset, bool female) {
+  if (hair_asset.empty()) return 0;
+  if (female) {
+    const int v = AssetNameSuffix(hair_asset, "Fem_Hair_");
+    return (v >= 1 && v <= 15) ? v - 1 : 0;
+  }
+  const int v = AssetNameSuffix(hair_asset, "Hair_Male_");
+  return (v >= 0 && v <= 16) ? v : 0;
+}
+
+int ParseEyeballIndex(const std::string& eyeball_asset, bool female) {
+  const int v = AssetNameSuffix(eyeball_asset, female ? "Cust_Fem_eyeball_" : "Cust_Man_eyeball_");
+  return (v >= 1 && v <= 4) ? v - 1 : 0;
 }
 
 u32 GuestAlloc(u8* base, const PPCContext& caller_ctx, u32 size) {
@@ -3940,6 +3988,16 @@ void LoadNewCharacterDefsOnce() {
       def.weight = static_cast<int>(num("weight", 24));
       def.nationality = static_cast<int>(num("nationality", 0));
       def.average = static_cast<float>(num("average", 90.0));
+      const bool female = def.body_index >= 6;
+      def.skin_asset = field("skin_asset", def.body + "_Skin_01");
+      def.skin_index = ParseSkinToneIndex(def.skin_asset);
+      def.hair_asset =
+          field("hair_asset", female ? "Fem_Hair_01" : "Hair_Male_00");
+      def.hair_index = ParseHairIndex(def.hair_asset, female);
+      def.eyeball_asset =
+          field("eyeball_asset", female ? "Cust_Fem_eyeball_01" : "Cust_Man_eyeball_01");
+      def.eyeball_index = ParseEyeballIndex(def.eyeball_asset, female);
+      def.glasses_index = 0;  // the custom appearance table has no glasses entries
       if (def.prefix.empty()) {
         def.prefix = "ModChar0000";
       }
@@ -3948,6 +4006,12 @@ void LoadNewCharacterDefsOnce() {
       }
       if (def.prefix.size() > 11) {
         def.prefix.resize(11);
+      }
+      {
+        std::error_code skin_ec;
+        const std::filesystem::path skin_file =
+            std::filesystem::path(dir) / "Chars" / (def.prefix + "_Skin_01.asrBE");
+        def.use_custom_skin = std::filesystem::is_regular_file(skin_file, skin_ec);
       }
       if (def.id.empty()) def.id = def.prefix;
       if (def.first.empty()) def.first = "Mod";
@@ -4006,6 +4070,7 @@ void InjectNewCharacters(u8* base, const PPCContext& caller_ctx) {
   // that slot's hash key to the character's unique <prefix>_Shirt_01 assets. Reserve slots
   // used by saved custom characters (and other new characters) so nothing gets overwritten.
   bool used_shirt[8][17] = {};
+  bool used_skin[8][3] = {};
   for (u32 j = 0; j < 8; ++j) {
     const u32 obj = ReadBe32(base, old_array + (base_pro_count + j) * 4);
     if (obj < 0x10000) continue;
@@ -4014,12 +4079,82 @@ void InjectNewCharacters(u8* base, const PPCContext& caller_ctx) {
     if (ReadBe32(base, sub + 12) != 0) continue;  // pro-style appearance
     const u32 b = ReadBe32(base, sub + 0);
     const u32 sh = ReadBe32(base, sub + 8);
+    const u32 sk = ReadBe32(base, sub + 4);
     if (b < 8 && sh < 17) used_shirt[b][sh] = true;
+    if (b < 8 && sk < 3) used_skin[b][sk] = true;
   }
   for (int k = 0; k < n; ++k) {
     NewCharacterDef& def = st.defs[k];
     if (def.body_index < 0 || def.body_index > 7) def.body_index = 0;
     if (def.shirt_index < 0 || def.shirt_index > 16) def.shirt_index = 4;
+    if (def.skin_index < 0 || def.skin_index > 2) def.skin_index = 0;
+  }
+  // Skin lookup slots are limited to the 3 stock tones per body. Characters without a custom
+  // skin archive keep their exact stock skin tone, so reserve those slots first, then place
+  // custom-skin characters (preferring their requested tone) into the remaining slots.
+  for (int k = 0; k < n; ++k) {
+    const NewCharacterDef& def = st.defs[k];
+    if (!def.use_custom_skin) used_skin[def.body_index][def.skin_index] = true;
+  }
+  std::vector<char> skin_placed(static_cast<size_t>(n), 0);
+  bool custom_skin_owner[8][3] = {};
+  for (int pass = 0; pass < 2; ++pass) {
+    for (int k = 0; k < n; ++k) {
+      NewCharacterDef& def = st.defs[k];
+      if (!def.use_custom_skin || skin_placed[static_cast<size_t>(k)]) continue;
+      const int b = def.body_index;
+      if (pass == 0) {
+        if (used_skin[b][def.skin_index]) continue;
+        used_skin[b][def.skin_index] = true;
+        custom_skin_owner[b][def.skin_index] = true;
+        def.lookup_skin_index = def.skin_index;
+        skin_placed[static_cast<size_t>(k)] = 1;
+      } else {
+        for (int idx = 0; idx < 3; ++idx) {
+          if (!used_skin[b][idx]) {
+            used_skin[b][idx] = true;
+            custom_skin_owner[b][idx] = true;
+            def.lookup_skin_index = idx;
+            skin_placed[static_cast<size_t>(k)] = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+  for (int k = 0; k < n; ++k) {
+    NewCharacterDef& def = st.defs[k];
+    const int b = def.body_index;
+    if (def.use_custom_skin && skin_placed[static_cast<size_t>(k)]) {
+      char skin_name[64];
+      std::snprintf(skin_name, sizeof(skin_name), "%s_Skin_%02d", def.body.c_str(),
+                    def.lookup_skin_index + 1);
+      def.stock_skin_key = Hash31Name(skin_name);
+      def.custom_skin_key = Hash31Name(def.prefix + "_Skin_01");
+      continue;
+    }
+    if (def.use_custom_skin) {
+      // No free slot: fall back to a stock tone that is not redirected to another custom
+      // skin archive when one exists.
+      int fb = def.skin_index;
+      if (custom_skin_owner[b][fb]) {
+        for (int idx = 0; idx < 3; ++idx) {
+          if (!custom_skin_owner[b][idx]) {
+            fb = idx;
+            break;
+          }
+        }
+      }
+      REXLOG_WARN("MOD CHAR: '{}' no free skin slot on body {}; custom skin texture skipped "
+                  "(stock tone {})", def.id, b, fb + 1);
+      def.use_custom_skin = false;
+      def.lookup_skin_index = fb;
+    } else {
+      def.lookup_skin_index = def.skin_index;
+    }
+  }
+  for (int k = 0; k < n; ++k) {
+    NewCharacterDef& def = st.defs[k];
     const int b = def.body_index;
     const int desired = def.shirt_index;
     int chosen = -1;
@@ -4113,29 +4248,35 @@ void InjectNewCharacters(u8* base, const PPCContext& caller_ctx) {
     base[sub140 + 8] = static_cast<u8>((base[sub140 + 8] & 0x0F) | (((def.weight - 14) & 0x0F) << 4));
 
     // Custom-style appearance fields; stock tables supply body/skin/hair/eye/glasses
-    // keys, and the shirt key is redirected to our per-character prefix assets.
+    // keys, and the shirt/skin keys are redirected to our per-character prefix assets.
     WriteBe32(base, sub136 + 0, static_cast<u32>(def.body_index));
-    WriteBe32(base, sub136 + 4, 0);  // skin index 0 (skin 01)
+    WriteBe32(base, sub136 + 4, static_cast<u32>(def.lookup_skin_index));
     WriteBe32(base, sub136 + 8, static_cast<u32>(def.lookup_shirt_index));
     WriteBe32(base, sub136 + 12, 0); // custom asset branch (not pro roster table)
-    WriteBe32(base, sub136 + 16, 0x00020003u);  // hair/eyeball/glasses indices 0
+    u32 look = 0x00020003u;
+    look = (look & ~(0x1Fu << 23)) | ((static_cast<u32>(def.hair_index) & 0x1Fu) << 23);
+    look = (look & ~(0xFu << 19)) | ((static_cast<u32>(def.eyeball_index) & 0xFu) << 19);
+    look = (look & ~(0xFu << 28)) | ((static_cast<u32>(def.glasses_index) & 0xFu) << 28);
+    WriteBe32(base, sub136 + 16, look);
 
-    // Name node for <prefix>_Shirt_01; sub_82329D58 returns it when the title resolves
-    // our redirected stock shirt key.
-    const std::string shirt_name = def.prefix + "_Shirt_01";
-    const u32 str_addr = alloc.Alloc(static_cast<u32>(shirt_name.size()) + 1, 1);
-    if (!str_addr) {
+    // Name nodes for <prefix>_Shirt_01 and (when present) <prefix>_Skin_01;
+    // sub_82329D58 returns them when the title resolves our redirected stock keys.
+    auto alloc_name_node = [&](const std::string& name, u32* out_node) -> bool {
+      const u32 str_addr = alloc.Alloc(static_cast<u32>(name.size()) + 1, 1);
+      if (!str_addr) return false;
+      std::memcpy(base + str_addr, name.c_str(), name.size() + 1);
+      const u32 node_addr = alloc.Alloc(4, 4);
+      if (!node_addr) return false;
+      WriteBe32(base, node_addr, str_addr);
+      *out_node = node_addr;
+      return true;
+    };
+    if (!alloc_name_node(def.prefix + "_Shirt_01", &def.shirt_name_node) ||
+        (def.use_custom_skin &&
+         !alloc_name_node(def.prefix + "_Skin_01", &def.skin_name_node))) {
       REXLOG_WARN("MOD CHAR: scratch space exhausted (name)");
       return;
     }
-    std::memcpy(base + str_addr, shirt_name.c_str(), shirt_name.size() + 1);
-    const u32 node_addr = alloc.Alloc(4, 4);
-    if (!node_addr) {
-      REXLOG_WARN("MOD CHAR: scratch space exhausted (name node)");
-      return;
-    }
-    WriteBe32(base, node_addr, str_addr);
-    def.shirt_name_node = node_addr;
 
     def.guest_obj = obj;
     new_objs[k] = obj;
@@ -4156,9 +4297,10 @@ void InjectNewCharacters(u8* base, const PPCContext& caller_ctx) {
   REXLOG_INFO("MOD CHAR: injected {} new roster character(s) (dplr count {} -> {}), array {:#x}",
               n, old_count, new_count, array_addr);
   for (const auto& def : st.defs) {
-    REXLOG_INFO("MOD CHAR:   '{} {}' id={} obj={:#x} body={} shirt_slot=v{:02d} song={}",
-                def.first, def.last, def.id, def.guest_obj, def.body,
-                def.lookup_shirt_index + 1,
+    REXLOG_INFO("MOD CHAR:   '{} {}' id={} obj={:#x} body={} skin={} hair={} eyes={} shirt_slot=v{:02d} skin_slot=v{:02d}{} song={}",
+                def.first, def.last, def.id, def.guest_obj, def.body, def.skin_asset,
+                def.hair_asset, def.eyeball_asset, def.lookup_shirt_index + 1,
+                def.lookup_skin_index + 1, def.use_custom_skin ? " (custom skin)" : "",
                 def.walkout_song.empty() ? "(generic)" : def.walkout_song);
   }
 }
@@ -4181,6 +4323,10 @@ REX_DETOUR(sub_82329D58, u32, (PPCContext& ctx, u32 tree, u32 key)) {
         (key == def.stock_shirt_key || key == def.custom_shirt_key)) {
       return def.shirt_name_node;
     }
+    if (def.use_custom_skin && def.skin_name_node &&
+        (key == def.stock_skin_key || key == def.custom_skin_key)) {
+      return def.skin_name_node;
+    }
   }
   return ret;
 }
@@ -4198,6 +4344,13 @@ REX_DETOUR(sub_8213DFF0, u32, (PPCContext& ctx, u32 key)) {
     if (!def.shirt_name_node) continue;
     if (def.stock_shirt_key && key == def.stock_shirt_key) {
       const u32 hit = original(ctx, def.custom_shirt_key);
+      if (hit) {
+        return hit;
+      }
+    }
+    if (def.use_custom_skin && def.skin_name_node && def.stock_skin_key &&
+        key == def.stock_skin_key) {
+      const u32 hit = original(ctx, def.custom_skin_key);
       if (hit) {
         return hit;
       }

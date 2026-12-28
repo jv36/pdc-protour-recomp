@@ -311,39 +311,69 @@ def cmd_character_list(ctx: GameContext, args) -> int:
     for e in entries:
         song = e.get("walkout_song") or "(none)"
         texture = e.get("shirt_texture") or "(base)"
+        head_tex = e.get("skin_head_texture") or "(base)"
+        arms_tex = e.get("skin_arms_texture") or "(base)"
+        face = e.get("hair_asset") or "(default)"
+        eyes = e.get("eyeball_asset") or "(default)"
         print(f"  {e.get('id')}: {e.get('first')} {e.get('last')} [{e.get('nickname','')}] "
-              f"body={e.get('body')} shirt={e.get('shirt')} shirt_tex={texture} walkout={song}")
+              f"body={e.get('body')} skin={e.get('skin_asset','-')} hair={face} eyes={eyes} "
+              f"shirt={e.get('shirt')} shirt_tex={texture} face_tex={head_tex} "
+              f"arms_tex={arms_tex} walkout={song}")
     return 0
 
 
 def cmd_character_add(ctx: GameContext, args) -> int:
     data = project.load_characters(ctx, args.mod)
     existing = project._find_character(data, args.id)
-    first = args.first if args.first is not None else (existing or {}).get("first")
-    last = args.last if args.last is not None else (existing or {}).get("last")
-    nickname = args.nickname if args.nickname is not None else (existing or {}).get("nickname", "")
+    ex = existing or {}
+    first = args.first if args.first is not None else ex.get("first")
+    last = args.last if args.last is not None else ex.get("last")
+    nickname = args.nickname if args.nickname is not None else ex.get("nickname", "")
     if not first or not last:
         raise ToolkitError("--first and --last are required for a new character")
-    body = args.body or (existing or {}).get("body", "Cust_Man_00")
-    shirt = args.shirt or (existing or {}).get("shirt", "05")
+    body = args.body or ex.get("body", "Cust_Man_00")
+    shirt = args.shirt or ex.get("shirt", "05")
+    same_body = bool(existing) and ex.get("body") == body
+    skin_arg = args.skin_asset or args.skin
+    if skin_arg is None and same_body:
+        skin_arg = ex.get("skin_asset")
+    hair_arg = args.hair_asset or args.hair
+    if hair_arg is None and same_body:
+        hair_arg = ex.get("hair_asset")
+    eyeball_arg = args.eyeball_asset or args.eyeball
+    if eyeball_arg is None and same_body:
+        eyeball_arg = ex.get("eyeball_asset")
+    glasses_arg = args.glasses_asset
+    if glasses_arg is None and same_body:
+        glasses_arg = ex.get("glasses_asset", "")
+    encoding = []
     if args.shirt_texture:
-        print(f"encoding shirt texture {args.shirt_texture} ...", flush=True)
+        encoding.append("shirt")
+    if args.face_texture:
+        encoding.append("face")
+    if args.arms_texture:
+        encoding.append("arms")
+    if encoding:
+        print("encoding " + ", ".join(encoding) + " texture(s) ...", flush=True)
     entry, written = project.add_character(
         ctx, args.mod, args.id,
         first=first, last=last, nickname=nickname,
         body=body, shirt=shirt,
-        skin_asset=args.skin_asset, hair_asset=args.hair_asset,
-        eyeball_asset=args.eyeball_asset, glasses_asset=args.glasses_asset,
+        skin_asset=skin_arg, hair_asset=hair_arg,
+        eyeball_asset=eyeball_arg, glasses_asset=glasses_arg,
         shirt_texture=args.shirt_texture or None,
+        skin_head_texture=args.face_texture or None,
+        skin_arms_texture=args.arms_texture or None,
         walkout_song=args.walkout or None,
-        rank=args.rank if args.rank is not None else (existing or {}).get("rank", 50),
-        average=args.average if args.average is not None else (existing or {}).get("average", 90.0),
-        weight=args.weight if args.weight is not None else (existing or {}).get("weight", 24),
-        nationality=args.nationality if args.nationality is not None else (existing or {}).get("nationality", 0),
-        base_pro=args.base_pro or (existing or {}).get("base_pro", "Taylor"),
+        rank=args.rank if args.rank is not None else ex.get("rank", 50),
+        average=args.average if args.average is not None else ex.get("average", 90.0),
+        weight=args.weight if args.weight is not None else ex.get("weight", 24),
+        nationality=args.nationality if args.nationality is not None else ex.get("nationality", 0),
+        base_pro=args.base_pro or ex.get("base_pro", "Taylor"),
     )
     print(f"character '{entry['id']}' saved in mod '{args.mod}' "
-          f"(prefix {entry['prefix']}, body {entry['body']}, shirt {entry['shirt']})")
+          f"(prefix {entry['prefix']}, body {entry['body']}, skin {entry.get('skin_asset')}, "
+          f"hair {entry.get('hair_asset')}, eyes {entry.get('eyeball_asset')}, shirt {entry['shirt']})")
     for rel in written:
         print(f"  wrote {ctx.mod_path(args.mod) / rel}")
     if entry.get("walkout_song"):
@@ -365,6 +395,20 @@ def cmd_character_shirt_export(ctx: GameContext, args) -> int:
     out, tex_name = project.export_character_shirt(
         ctx, args.mod, args.id, args.output, opaque=args.opaque)
     print(f"exported shirt texture {tex_name} for '{args.id}' -> {out}")
+    return 0
+
+
+def cmd_character_skin_texture(ctx: GameContext, args) -> int:
+    print(f"encoding {args.part} skin texture {args.image} ...", flush=True)
+    rel = project.set_character_skin_texture(ctx, args.mod, args.id, args.part, args.image)
+    print(f"{args.part} skin texture for '{args.id}' in mod '{args.mod}' updated -> {rel}")
+    return 0
+
+
+def cmd_character_skin_export(ctx: GameContext, args) -> int:
+    out, tex_name = project.export_character_skin(
+        ctx, args.mod, args.id, args.part, args.output, opaque=args.opaque)
+    print(f"exported {args.part} skin texture {tex_name} for '{args.id}' -> {out}")
     return 0
 
 
@@ -458,7 +502,7 @@ def cmd_wizard(ctx: GameContext, args) -> int:
                 rel, _ = project.set_set_break_song(ctx, name, path)
                 print("  saved", rel)
         elif choice == "8":
-            cid = _ask("Character id (letters/digits, e.g. nova)")
+            cid = _ask("Character id (letters/digits, e.g. liter)")
             if not cid:
                 continue
             first = _ask("First name")
@@ -466,16 +510,27 @@ def cmd_wizard(ctx: GameContext, args) -> int:
             nick = _ask("Nickname", "")
             print("  body:", " ".join(project.CUSTOM_BODIES))
             body = _ask("Body model", "Cust_Man_00")
+            default_skin = "01"
+            default_hair = "01" if body.startswith("Cust_Fem_") else "00"
+            skin = _ask("Skin tone 01..03", default_skin)
+            hair = _ask("Hair style (00=none/bald, 01..16)", default_hair)
+            eyeball = _ask("Eyeballs 01..04", "01")
             shirt = _ask("Shirt variant 01..17", "05")
             image = _ask("Custom shirt texture PNG/DDS (optional)")
+            face_tex = _ask("Custom face/head texture PNG/DDS (optional)")
+            arms_tex = _ask("Custom arms texture PNG/DDS (optional)")
             wav = _ask("Walkout song PCM WAV (optional)")
             try:
-                if image:
-                    print("  encoding shirt texture ...")
+                if image or face_tex or arms_tex:
+                    print("  encoding textures ...")
                 entry, written = project.add_character(
                     ctx, name, cid, first=first, last=last, nickname=nick,
                     body=body, shirt=shirt,
-                    shirt_texture=image or None, walkout_song=wav or None)
+                    skin_asset=skin, hair_asset=hair, eyeball_asset=eyeball,
+                    shirt_texture=image or None,
+                    skin_head_texture=face_tex or None,
+                    skin_arms_texture=arms_tex or None,
+                    walkout_song=wav or None)
                 print(f"  saved character '{entry['id']}' ({entry['prefix']})")
                 for f in written:
                     print("   wrote", f)
@@ -664,12 +719,19 @@ def build_parser() -> argparse.ArgumentParser:
                    help="base custom body model (default: Cust_Man_00)")
     p.add_argument("--shirt", choices=project.SHIRT_VARIANTS,
                    help="built-in custom shirt variant 01..17 (default: 05)")
-    p.add_argument("--skin-asset", help="skin asset name (e.g. Cust_Man_00_Skin_01)")
-    p.add_argument("--hair-asset", help="hair asset name (e.g. Hair_Male_00, Fem_Hair_01)")
+    p.add_argument("--skin", help="skin tone 01..03 (default: 01)")
+    p.add_argument("--hair", help="hair style: 00=none/bald, 01..16 male; 01..15 female (or Fem_Hair_XX)")
+    p.add_argument("--eyeball", help="eyeball 01..04 (default: 01)")
+    p.add_argument("--skin-asset", help="skin archive name (e.g. Cust_Man_00_Skin_02)")
+    p.add_argument("--hair-asset", help="hair asset name (e.g. Hair_Male_11, Fem_Hair_03)")
     p.add_argument("--eyeball-asset", help="eyeball asset name (e.g. Cust_Man_eyeball_01)")
     p.add_argument("--glasses-asset", default=None, help="glasses asset name (empty = none)")
     p.add_argument("--shirt-texture", metavar="IMAGE",
                    help="PNG or matching DDS to replace the shirt diffuse texture")
+    p.add_argument("--face-texture", metavar="IMAGE",
+                   help="PNG or matching DDS to replace the head/face diffuse texture")
+    p.add_argument("--arms-texture", metavar="IMAGE",
+                   help="PNG or matching DDS to replace the arms diffuse texture")
     p.add_argument("--walkout", metavar="WAV", help="walkout song PCM/float WAV")
     p.add_argument("--rank", type=int, help="displayed rank (default 50)")
     p.add_argument("--average", type=float, help="displayed 3-dart average (default 90.0)")
@@ -693,6 +755,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("output", help="output .png (or .dds for the raw payload)")
     p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
     p.set_defaults(func=cmd_character_shirt_export)
+
+    p = sub.add_parser("character-skin-texture",
+                       help="replace a new character's head/face or arms diffuse texture")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("part", choices=["head", "arms"], help="head (face texture) or arms")
+    p.add_argument("image", help="PNG or matching DXT1/DXT5 DDS image")
+    p.set_defaults(func=cmd_character_skin_texture)
+
+    p = sub.add_parser("character-skin-export",
+                       help="export a new character's head/face or arms diffuse texture as PNG/DDS")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("part", choices=["head", "arms"], help="head (face texture) or arms")
+    p.add_argument("output", help="output .png (or .dds for the raw payload)")
+    p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
+    p.set_defaults(func=cmd_character_skin_export)
 
     p = sub.add_parser("character-song", help="set a new character's walkout song (PCM/float WAV)")
     p.add_argument("mod")
