@@ -5,11 +5,14 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PDCLauncher.Core;
 using PDCModCreator;
+using WinColorDialog = System.Windows.Forms.ColorDialog;
+using WinColor = System.Drawing.Color;
 
 namespace PDCModCreator;
 
@@ -55,6 +58,8 @@ public partial class MainWindow : Window
         public string SkinHeadTexture { get; set; } = "";
         public string SkinArmsTexture { get; set; } = "";
         public string WalkoutSong { get; set; } = "";
+        public int PortraitCell { get; set; } = -1;
+        public string PortraitImage { get; set; } = "";
         public int Rank { get; set; } = 50;
         public double Average { get; set; } = 90.0;
         public int Weight { get; set; } = 24;
@@ -170,6 +175,50 @@ public partial class MainWindow : Window
     private bool _previewQueued;
     private string? _previewOutputPath;
 
+    private sealed class ShirtLayer
+    {
+        public string Type { get; set; } = "rect";
+        public string Name { get; set; } = "";
+        public double X { get; set; } = 332;
+        public double Y { get; set; } = 382;
+        public double W { get; set; } = 360;
+        public double H { get; set; } = 260;
+        public double Rotation { get; set; }
+        public double Opacity { get; set; } = 1.0;
+        public Color Color1 { get; set; } = Colors.White;
+        public Color Color2 { get; set; } = Colors.Black;
+        public double PatternSize { get; set; } = 96;
+        public string Text { get; set; } = "TEXT";
+        public string FontFamily { get; set; } = "Host Grotesk";
+        public double FontSize { get; set; } = 96;
+        public bool Bold { get; set; } = true;
+        public string? ImagePath { get; set; }
+        public BitmapSource? Image { get; set; }
+        public override string ToString() => Name;
+    }
+
+    private enum ShirtDragMode { None, Move, Resize }
+
+    private const int ShirtTextureSize = 1024;
+    private const int ShirtCanvasBitmapSize = 512;
+    private readonly List<ShirtLayer> _shirtLayers = new();
+    private byte[]? _shirtBasePixels;
+    private byte[]? _shirtBaseOriginalPixels;
+    private WriteableBitmap? _shirtBaseBitmap;
+    private ShirtLayer? _shirtSelectedLayer;
+    private bool _shirtDesignerOpen;
+    private bool _shirtDesignerDirty;
+    private bool _shirtDesignerLoading = true;
+    private string? _shirtDesignerTempBasePath;
+    private string? _shirtDesignerTempOutputPath;
+    private DispatcherTimer? _shirtDesignerCommitTimer;
+    private Color _shirtBaseColor = Color.FromRgb(214, 42, 42);
+    private int _shirtLayerCounter;
+    private ShirtDragMode _shirtDragMode = ShirtDragMode.None;
+    private Point _shirtDragStartPoint;
+    private double _shirtDragStartX, _shirtDragStartY, _shirtDragStartW, _shirtDragStartH;
+    private double _shirtDragStartFontSize, _shirtDragStartRotation;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -222,6 +271,17 @@ public partial class MainWindow : Window
         CharacterEyeballBox.SelectedItem = "01";
         CharacterSkinPartBox.SelectedIndex = 0;
         CharacterPreviewViewBox.SelectedIndex = 0;
+        ShirtDesignerBaseModeBox.ItemsSource = new[]
+        {
+            "Tint (multiply)", "Colorize (keep shading)", "Replace (solid)",
+        };
+        ShirtDesignerBaseModeBox.SelectedIndex = 0;
+        ShirtLayerFontBox.ItemsSource = new[]
+        {
+            "Host Grotesk", "Arial", "Arial Black", "Impact", "Georgia", "Segoe UI", "Verdana",
+        };
+        ShirtLayerFontBox.SelectedIndex = 0;
+        UpdateSwatchButton(ShirtDesignerBaseColorButton, _shirtBaseColor, "Color");
         PopulateHairItems("Hair_Male_00");
         ClearCharacterFields();
 
@@ -1038,6 +1098,8 @@ public partial class MainWindow : Window
                                 SkinHeadTexture = JStr(el, "skin_head_texture"),
                                 SkinArmsTexture = JStr(el, "skin_arms_texture"),
                                 WalkoutSong = JStr(el, "walkout_song"),
+                                PortraitCell = JInt(el, "portrait_cell", -1),
+                                PortraitImage = JStr(el, "portrait_image"),
                                 Rank = JInt(el, "rank", 50),
                                 Average = JDouble(el, "average", 90.0),
                                 Weight = JInt(el, "weight", 24),
@@ -1120,6 +1182,7 @@ public partial class MainWindow : Window
         PopulateHairItems("Hair_Male_00");
         CharacterInfoText.Text = "New character (not saved yet)";
         ClearCharacterFiles();
+        LoadCharacterPortraitThumbnail(null, null);
         ScheduleCharacterPreview();
     }
 
@@ -1154,6 +1217,7 @@ public partial class MainWindow : Window
             $"Body {body} · skin {CharacterSkinBox.SelectedItem} · hair {hair} · eyes {CharacterEyeballBox.SelectedItem} · " +
             $"shirt {shirt} · face tex: {face} · arms tex: {arms} · shirt tex: {tex} · walkout: {song}";
         ClearCharacterFiles();
+        LoadCharacterPortraitThumbnail(c.Id, c.PortraitImage);
         ScheduleCharacterPreview(40);
     }
 
@@ -1245,6 +1309,14 @@ public partial class MainWindow : Window
         {
             LoadCharacters(id);
             SetStatus($"Saved character '{id}' in mod '{_currentMod}'.");
+            if (IsAutoPortraitEnabled())
+            {
+                var portrait = await UpdateCharacterPortraitAsync(id);
+                if (portrait is { Ok: true })
+                    SetStatus($"Saved character '{id}' in mod '{_currentMod}'. Portrait updated.");
+                else if (portrait != null)
+                    ShowToolResult(portrait, "");
+            }
         }
         else ShowToolResult(result, "");
     }
@@ -1298,6 +1370,14 @@ public partial class MainWindow : Window
         {
             LoadCharacters(id);
             SetStatus($"Shirt texture updated for '{id}' in '{_currentMod}'.");
+            if (IsAutoPortraitEnabled())
+            {
+                var portrait = await UpdateCharacterPortraitAsync(id);
+                if (portrait is { Ok: true })
+                    SetStatus($"Shirt texture updated for '{id}' in '{_currentMod}'. Portrait updated.");
+                else if (portrait != null)
+                    ShowToolResult(portrait, "");
+            }
         }
         else ShowToolResult(result, "");
     }
@@ -1355,6 +1435,14 @@ public partial class MainWindow : Window
         {
             LoadCharacters(id);
             SetStatus($"{char.ToUpperInvariant(part[0])}{part[1..]} texture updated for '{id}' in '{_currentMod}'.");
+            if (IsAutoPortraitEnabled())
+            {
+                var portrait = await UpdateCharacterPortraitAsync(id);
+                if (portrait is { Ok: true })
+                    SetStatus($"{char.ToUpperInvariant(part[0])}{part[1..]} texture updated for '{id}' in '{_currentMod}'. Portrait updated.");
+                else if (portrait != null)
+                    ShowToolResult(portrait, "");
+            }
         }
         else ShowToolResult(result, "");
     }
@@ -1554,6 +1642,1150 @@ public partial class MainWindow : Window
             _previewBusy = false;
         }
         if (_previewQueued) ScheduleCharacterPreview(40);
+    }
+
+    // ------------------------------------------------------------------ portrait helpers
+    private bool IsAutoPortraitEnabled() => CharacterAutoPortraitCheck?.IsChecked == true;
+
+    private void LoadCharacterPortraitThumbnail(string? id, string? rel)
+    {
+        if (CharacterPortraitImage == null) return;
+        CharacterPortraitImage.Source = null;
+        string? path = null;
+        string shownRel = "";
+        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(_currentMod))
+        {
+            shownRel = string.IsNullOrWhiteSpace(rel) ? $"portraits/{id}.png" : rel!;
+            var candidate = Path.Combine(_modsDir, _currentMod!, shownRel.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(candidate)) path = candidate;
+        }
+        if (path == null)
+        {
+            if (CharacterPortraitEmptyText != null) CharacterPortraitEmptyText.Visibility = Visibility.Visible;
+            if (CharacterPortraitFileText != null)
+                CharacterPortraitFileText.Text = "No portrait yet - save or use Refresh from appearance";
+            return;
+        }
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            CharacterPortraitImage.Source = bmp;
+            if (CharacterPortraitEmptyText != null) CharacterPortraitEmptyText.Visibility = Visibility.Collapsed;
+            if (CharacterPortraitFileText != null) CharacterPortraitFileText.Text = "Portrait in mod: " + shownRel;
+        }
+        catch
+        {
+            if (CharacterPortraitEmptyText != null) CharacterPortraitEmptyText.Visibility = Visibility.Visible;
+            if (CharacterPortraitFileText != null) CharacterPortraitFileText.Text = "Portrait file could not be loaded";
+        }
+    }
+
+    private async Task<ToolResult?> UpdateCharacterPortraitAsync(string id, string? imagePath = null)
+    {
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir) || string.IsNullOrWhiteSpace(_currentMod))
+            return null;
+        var args = new List<string> { "character-portrait", _currentMod!, id };
+        if (!string.IsNullOrWhiteSpace(imagePath)) args.Add(imagePath!);
+        var result = await RunToolAsync(
+            imagePath == null ? "Rendering player-select portrait..." : "Importing player-select portrait...",
+            args.ToArray());
+        if (result is { Ok: true })
+            LoadCharacterPortraitThumbnail(id, $"portraits/{id}.png");
+        return result;
+    }
+
+    private async void GenerateCharacterPortraitButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir))
+        {
+            SetStatus("Game folder or Python toolkit is not configured.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_currentMod))
+        {
+            SetStatus("Select or create a mod first.");
+            return;
+        }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0)
+        {
+            SetStatus("Select or enter a character ID first, then save the character.");
+            return;
+        }
+        var result = await UpdateCharacterPortraitAsync(id);
+        if (result is { Ok: true })
+            SetStatus($"Portrait updated for '{id}' in '{_currentMod}'.");
+        else if (result != null)
+            ShowToolResult(result, "");
+    }
+
+    private string? PreparePortraitImageForToolkit(string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".dds") return path;
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            using var ms = new MemoryStream(bytes);
+            var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat,
+                BitmapCacheOption.OnLoad);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(decoder.Frames[0]));
+            var tmp = Path.Combine(Path.GetTempPath(), $"pdc_portrait_upload_{Environment.ProcessId}.png");
+            using (var fs = File.Create(tmp)) enc.Save(fs);
+            return tmp;
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Cannot read portrait image: " + ex.Message);
+            return null;
+        }
+    }
+
+    private async void ChooseCharacterPortraitButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir))
+        {
+            SetStatus("Game folder or Python toolkit is not configured.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_currentMod))
+        {
+            SetStatus("Select or create a mod first.");
+            return;
+        }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0)
+        {
+            SetStatus("Select or enter a character ID first, then save the character.");
+            return;
+        }
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose portrait image (PNG/JPG/BMP/DDS)",
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.dds)|*.png;*.jpg;*.jpeg;*.bmp;*.dds|PNG image (*.png)|*.png|JPEG image (*.jpg;*.jpeg)|*.jpg;*.jpeg|Bitmap image (*.bmp)|*.bmp|DDS texture (*.dds)|*.dds|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var prepared = PreparePortraitImageForToolkit(dlg.FileName);
+        if (prepared == null) return;
+        CharacterAutoPortraitCheck.IsChecked = false;
+        var result = await UpdateCharacterPortraitAsync(id, prepared);
+        if (result is { Ok: true })
+        {
+            SetStatus($"Custom portrait set for '{id}' in '{_currentMod}'.");
+            if (CharacterPortraitFileText != null)
+            {
+                CharacterPortraitFileText.Text = "Custom portrait: " + Path.GetFileName(dlg.FileName);
+                CharacterPortraitFileText.ToolTip = dlg.FileName;
+            }
+        }
+        else if (result != null)
+            ShowToolResult(result, "");
+    }
+
+    // ------------------------------------------------------------------ embedded shirt designer
+    private static WinColor ToWinColor(Color c) => WinColor.FromArgb(c.A, c.R, c.G, c.B);
+    private static Color ToMediaColor(WinColor c) => Color.FromArgb(c.A, c.R, c.G, c.B);
+    private static double ColorLuminance(Color c) => (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
+
+    private static void UpdateSwatchButton(Button? btn, Color color, string label)
+    {
+        if (btn == null) return;
+        btn.Background = new SolidColorBrush(color);
+        btn.Foreground = new SolidColorBrush(ColorLuminance(color) > 0.55
+            ? Color.FromRgb(20, 20, 20) : Colors.White);
+        btn.Content = label;
+    }
+
+    private bool PickColor(Color initial, out Color picked)
+    {
+        picked = initial;
+        using var dlg = new WinColorDialog
+        {
+            Color = ToWinColor(initial),
+            FullOpen = true,
+            AnyColor = true,
+        };
+        if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return false;
+        picked = ToMediaColor(dlg.Color);
+        return true;
+    }
+
+    private static BitmapSource? LoadBitmapFromBytes(byte[] bytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static BitmapSource? LoadBitmapFromFile(string path)
+    {
+        try
+        {
+            return LoadBitmapFromBytes(File.ReadAllBytes(path));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string ShirtDesignerTempBasePath => _shirtDesignerTempBasePath ??= Path.Combine(
+        Path.GetTempPath(), $"pdc_shirt_base_{Environment.ProcessId}.png");
+
+    private string ShirtDesignerTempOutputPath => _shirtDesignerTempOutputPath ??= Path.Combine(
+        Path.GetTempPath(), $"pdc_shirt_design_{Environment.ProcessId}.png");
+
+    private static bool IsWpfImageFile(string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext is ".png" or ".jpg" or ".jpeg" or ".bmp";
+    }
+
+    private bool LoadShirtBaseFromImageBytes(byte[] bytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat,
+                BitmapCacheOption.OnLoad);
+            BitmapSource src = decoder.Frames[0];
+            if (src.PixelWidth != ShirtTextureSize || src.PixelHeight != ShirtTextureSize)
+            {
+                src = new TransformedBitmap(src, new ScaleTransform(
+                    ShirtTextureSize / (double)src.PixelWidth,
+                    ShirtTextureSize / (double)src.PixelHeight));
+            }
+            var conv = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+            var pixels = new byte[ShirtTextureSize * ShirtTextureSize * 4];
+            conv.CopyPixels(pixels, ShirtTextureSize * 4, 0);
+            // Stock shirt diffuses are DXT5 with a low-alpha mask that the game shader does
+            // not use as opacity; treat the base as opaque RGB so the canvas/design look right.
+            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+            _shirtBasePixels = pixels;
+            _shirtBaseOriginalPixels = (byte[])pixels.Clone();
+            _shirtBaseBitmap = new WriteableBitmap(ShirtTextureSize, ShirtTextureSize, 96, 96,
+                PixelFormats.Bgra32, null);
+            _shirtBaseBitmap.WritePixels(new Int32Rect(0, 0, ShirtTextureSize, ShirtTextureSize),
+                pixels, ShirtTextureSize * 4, 0);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void RefreshShirtBaseBitmap()
+    {
+        if (_shirtBaseBitmap == null || _shirtBasePixels == null) return;
+        _shirtBaseBitmap.WritePixels(new Int32Rect(0, 0, ShirtTextureSize, ShirtTextureSize),
+            _shirtBasePixels, ShirtTextureSize * 4, 0);
+    }
+
+    private async void OpenShirtDesignerButton_Click(object sender, RoutedEventArgs e)
+    {
+        await OpenShirtDesignerAsync();
+    }
+
+    private async Task OpenShirtDesignerAsync()
+    {
+        if (_shirtDesignerOpen) return;
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir))
+        {
+            SetStatus("Game folder or Python toolkit is not configured.");
+            return;
+        }
+        var body = CharacterBodyBox.SelectedItem as string ?? "Cust_Man_00";
+        var shirt = CharacterShirtBox.SelectedItem as string ?? "05";
+        var id = CharacterIdBox.Text.Trim();
+        var tempBase = ShirtDesignerTempBasePath;
+        try { if (File.Exists(tempBase)) File.Delete(tempBase); } catch { }
+        string? baseFile = null;
+        var pending = _selectedCharacterShirtFile;
+        if (!string.IsNullOrWhiteSpace(pending) && File.Exists(pending) && IsWpfImageFile(pending))
+            baseFile = pending;
+        if (baseFile == null)
+        {
+            SetStatus("Loading shirt texture...");
+            var exported = false;
+            if (!string.IsNullOrWhiteSpace(_currentMod) && id.Length > 0)
+            {
+                var r = await _runner.RunAsync("character-shirt-export", _currentMod!, id, tempBase);
+                if (r.Ok && File.Exists(tempBase)) exported = true;
+            }
+            if (!exported)
+            {
+                var r2 = await _runner.RunAsync("character-shirt-template", tempBase,
+                    "--body", body, "--shirt", shirt);
+                if (!r2.Ok || !File.Exists(tempBase))
+                {
+                    SetStatus("Shirt designer: " + ShortMessage(r2.Message));
+                    return;
+                }
+            }
+            baseFile = tempBase;
+        }
+        byte[] png;
+        try { png = File.ReadAllBytes(baseFile); }
+        catch (Exception ex) { SetStatus("Shirt designer: " + ex.Message); return; }
+        if (!LoadShirtBaseFromImageBytes(png))
+        {
+            SetStatus("Shirt designer: could not decode the base shirt texture.");
+            return;
+        }
+        _shirtDesignerLoading = true;
+        _shirtLayers.Clear();
+        _shirtSelectedLayer = null;
+        _shirtLayerCounter = 0;
+        _shirtDesignerDirty = false;
+        _shirtDesignerOpen = true;
+        UpdateSwatchButton(ShirtDesignerBaseColorButton, _shirtBaseColor, "Color");
+        ShirtDesignerStatusText.Text = "Choose a base color or add layers; changes update the pending shirt and live preview.";
+        ShirtDesignerSubtitleText.Text = $"1024x1024 shirt diffuse | {body} | shirt {shirt}" +
+            (id.Length > 0 ? $" | {id}" : "");
+        CharacterFormScroll.Visibility = Visibility.Collapsed;
+        ShirtDesignerPanel.Visibility = Visibility.Visible;
+        _shirtDesignerLoading = false;
+        RefreshShirtLayerList();
+        UpdateShirtPropsPanel();
+        ShirtDesignerCanvasImage.Source = RenderShirtBitmap(true, ShirtCanvasBitmapSize);
+        SetStatus("Shirt designer opened.");
+    }
+
+    private void ShirtDesignerBackButton_Click(object sender, RoutedEventArgs e) => CloseShirtDesigner();
+
+    private void CloseShirtDesigner()
+    {
+        if (!_shirtDesignerOpen) return;
+        _shirtDesignerCommitTimer?.Stop();
+        if (_shirtDesignerDirty) CommitShirtDesignToPending();
+        _shirtDesignerOpen = false;
+        _shirtDragMode = ShirtDragMode.None;
+        ShirtDesignerPanel.Visibility = Visibility.Collapsed;
+        CharacterFormScroll.Visibility = Visibility.Visible;
+        ScheduleCharacterPreview(40);
+    }
+
+    private DispatcherTimer CreateShirtCommitTimer()
+    {
+        var timer = new DispatcherTimer();
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            CommitShirtDesignToPending();
+        };
+        return timer;
+    }
+
+    private void ScheduleShirtDesignerCommit(int delayMs = 250)
+    {
+        if (!_shirtDesignerOpen || _shirtDesignerLoading) return;
+        _shirtDesignerDirty = true;
+        _shirtDesignerCommitTimer ??= CreateShirtCommitTimer();
+        _shirtDesignerCommitTimer.Stop();
+        _shirtDesignerCommitTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        _shirtDesignerCommitTimer.Start();
+    }
+
+    private void CommitShirtDesignToPending()
+    {
+        if (!_shirtDesignerOpen || _shirtBaseBitmap == null) return;
+        _shirtDesignerDirty = false;
+        var bmp = RenderShirtBitmap(false, ShirtTextureSize);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(bmp));
+        var path = ShirtDesignerTempOutputPath;
+        using (var fs = File.Create(path)) enc.Save(fs);
+        _selectedCharacterShirtFile = path;
+        if (CharacterShirtFileText != null)
+        {
+            CharacterShirtFileText.Text = "Shirt image: designer (pending)";
+            CharacterShirtFileText.ToolTip = path;
+        }
+        ScheduleCharacterPreview(280);
+    }
+
+    private FormattedText BuildShirtText(ShirtLayer layer)
+    {
+        var family = string.IsNullOrWhiteSpace(layer.FontFamily) ? "Host Grotesk" : layer.FontFamily;
+        var typeface = new Typeface(new FontFamily(family), FontStyles.Normal,
+            layer.Bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
+        var text = string.IsNullOrEmpty(layer.Text) ? " " : layer.Text;
+        return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            typeface, Math.Max(4, layer.FontSize), new SolidColorBrush(layer.Color1), 1.0);
+    }
+
+    private void UpdateTextLayerSize(ShirtLayer layer)
+    {
+        var ft = BuildShirtText(layer);
+        layer.W = Math.Max(4, ft.WidthIncludingTrailingWhitespace);
+        layer.H = Math.Max(4, ft.Height);
+    }
+
+    private void DrawShirtLayer(DrawingContext dc, ShirtLayer layer)
+    {
+        double w = Math.Max(1, layer.W), h = Math.Max(1, layer.H);
+        double cx = layer.X + w / 2.0, cy = layer.Y + h / 2.0;
+        dc.PushOpacity(Math.Clamp(layer.Opacity, 0.0, 1.0));
+        dc.PushTransform(new RotateTransform(layer.Rotation, cx, cy));
+        var b1 = new SolidColorBrush(layer.Color1);
+        switch (layer.Type)
+        {
+            case "rect":
+                dc.DrawRectangle(b1, null, new Rect(layer.X, layer.Y, w, h));
+                break;
+            case "round":
+                double r = Math.Min(w, h) * 0.18;
+                dc.DrawRoundedRectangle(b1, null, new Rect(layer.X, layer.Y, w, h), r, r);
+                break;
+            case "ellipse":
+                dc.DrawEllipse(b1, null, new Point(cx, cy), w / 2.0, h / 2.0);
+                break;
+            case "triangle":
+                var geo = new StreamGeometry();
+                using (var gc = geo.Open())
+                {
+                    gc.BeginFigure(new Point(cx, layer.Y), true, true);
+                    gc.LineTo(new Point(layer.X, layer.Y + h), true, false);
+                    gc.LineTo(new Point(layer.X + w, layer.Y + h), true, false);
+                }
+                geo.Freeze();
+                dc.DrawGeometry(b1, null, geo);
+                break;
+            case "checker":
+            {
+                var rect = new Rect(layer.X, layer.Y, w, h);
+                dc.DrawRectangle(b1, null, rect);
+                double cell = Math.Max(8, layer.PatternSize);
+                var b2 = new SolidColorBrush(layer.Color2);
+                dc.PushClip(new RectangleGeometry(rect));
+                int cols = (int)Math.Ceiling(w / cell);
+                int rows = (int)Math.Ceiling(h / cell);
+                for (int ry = 0; ry < rows; ry++)
+                {
+                    for (int rx = 0; rx < cols; rx++)
+                    {
+                        if (((rx + ry) & 1) == 0) continue;
+                        double px = layer.X + rx * cell;
+                        double py = layer.Y + ry * cell;
+                        dc.DrawRectangle(b2, null, new Rect(px, py,
+                            Math.Min(cell, layer.X + w - px), Math.Min(cell, layer.Y + h - py)));
+                    }
+                }
+                dc.Pop();
+                break;
+            }
+            case "stripes":
+            {
+                var rect = new Rect(layer.X, layer.Y, w, h);
+                dc.DrawRectangle(b1, null, rect);
+                double cell = Math.Max(8, layer.PatternSize);
+                var b2 = new SolidColorBrush(layer.Color2);
+                dc.PushClip(new RectangleGeometry(rect));
+                int idx = 0;
+                for (double px = layer.X; px < layer.X + w; px += cell, idx++)
+                {
+                    if ((idx & 1) == 0) continue;
+                    dc.DrawRectangle(b2, null, new Rect(px, layer.Y, Math.Min(cell, layer.X + w - px), h));
+                }
+                dc.Pop();
+                break;
+            }
+            case "text":
+                dc.DrawText(BuildShirtText(layer), new Point(layer.X, layer.Y));
+                break;
+            case "image":
+                if (layer.Image != null)
+                    dc.DrawImage(layer.Image, new Rect(layer.X, layer.Y, w, h));
+                break;
+        }
+        dc.Pop();
+        dc.Pop();
+    }
+
+    private void DrawShirtSelection(DrawingContext dc, ShirtLayer layer)
+    {
+        double w = Math.Max(1, layer.W), h = Math.Max(1, layer.H);
+        double cx = layer.X + w / 2.0, cy = layer.Y + h / 2.0;
+        dc.PushTransform(new RotateTransform(layer.Rotation, cx, cy));
+        var accent = new SolidColorBrush(Color.FromRgb(255, 140, 0));
+        var pen = new Pen(accent, 5) { DashStyle = new DashStyle(new double[] { 2.0, 1.5 }, 0) };
+        dc.DrawRectangle(null, pen, new Rect(layer.X, layer.Y, w, h));
+        double hs = 28;
+        var handle = new Rect(layer.X + w - hs / 2.0, layer.Y + h - hs / 2.0, hs, hs);
+        dc.DrawRectangle(Brushes.White, new Pen(accent, 5), handle);
+        dc.Pop();
+    }
+
+    private BitmapSource RenderShirtBitmap(bool selection, int pixelSize)
+    {
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            double scale = pixelSize / (double)ShirtTextureSize;
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            if (_shirtBaseBitmap != null)
+                dc.DrawImage(_shirtBaseBitmap, new Rect(0, 0, ShirtTextureSize, ShirtTextureSize));
+            for (int i = _shirtLayers.Count - 1; i >= 0; --i)
+                DrawShirtLayer(dc, _shirtLayers[i]);
+            if (selection && _shirtSelectedLayer != null)
+                DrawShirtSelection(dc, _shirtSelectedLayer);
+            dc.Pop();
+        }
+        var rtb = new RenderTargetBitmap(pixelSize, pixelSize, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    private static Point RotateShirtPoint(Point p, Point center, double angleDeg)
+    {
+        double rad = angleDeg * Math.PI / 180.0;
+        double c = Math.Cos(rad), s = Math.Sin(rad);
+        double dx = p.X - center.X, dy = p.Y - center.Y;
+        return new Point(center.X + dx * c - dy * s, center.Y + dx * s + dy * c);
+    }
+
+    private static bool ShirtPointInLayer(ShirtLayer layer, Point p)
+    {
+        double w = Math.Max(1, layer.W), h = Math.Max(1, layer.H);
+        var center = new Point(layer.X + w / 2.0, layer.Y + h / 2.0);
+        var lp = RotateShirtPoint(p, center, -layer.Rotation);
+        if (layer.Type == "ellipse")
+        {
+            double nx = (lp.X - center.X) / (w / 2.0);
+            double ny = (lp.Y - center.Y) / (h / 2.0);
+            return nx * nx + ny * ny <= 1.0;
+        }
+        return lp.X >= layer.X && lp.X <= layer.X + w && lp.Y >= layer.Y && lp.Y <= layer.Y + h;
+    }
+
+    private static bool ShirtHitHandle(ShirtLayer layer, Point p, double radius)
+    {
+        double w = Math.Max(1, layer.W), h = Math.Max(1, layer.H);
+        var center = new Point(layer.X + w / 2.0, layer.Y + h / 2.0);
+        var hp = RotateShirtPoint(new Point(layer.X + w, layer.Y + h), center, layer.Rotation);
+        double dx = p.X - hp.X, dy = p.Y - hp.Y;
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    private bool TryShirtCanvasPoint(MouseEventArgs e, out Point p)
+    {
+        p = default;
+        if (ShirtDesignerCanvasHost == null) return false;
+        double w = ShirtDesignerCanvasHost.ActualWidth, h = ShirtDesignerCanvasHost.ActualHeight;
+        if (w < 1 || h < 1) return false;
+        var pos = e.GetPosition(ShirtDesignerCanvasHost);
+        p = new Point(pos.X / w * ShirtTextureSize, pos.Y / h * ShirtTextureSize);
+        return true;
+    }
+
+    private void ShirtDesignerCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_shirtDesignerOpen || _shirtBaseBitmap == null) return;
+        if (!TryShirtCanvasPoint(e, out var p)) return;
+        double hostW = Math.Max(1.0, ShirtDesignerCanvasHost.ActualWidth);
+        double hitRadius = Math.Max(18.0, 11.0 * ShirtTextureSize / hostW);
+        if (_shirtSelectedLayer != null && ShirtHitHandle(_shirtSelectedLayer, p, hitRadius))
+        {
+            StartShirtDrag(ShirtDragMode.Resize, p);
+            e.Handled = true;
+            return;
+        }
+        ShirtLayer? hit = null;
+        foreach (var layer in _shirtLayers)
+        {
+            if (ShirtPointInLayer(layer, p)) { hit = layer; break; }
+        }
+        if (hit == null)
+        {
+            SelectShirtLayer(null);
+            return;
+        }
+        SelectShirtLayer(hit);
+        StartShirtDrag(ShirtDragMode.Move, p);
+        e.Handled = true;
+    }
+
+    private void StartShirtDrag(ShirtDragMode mode, Point p)
+    {
+        if (_shirtSelectedLayer == null) return;
+        _shirtDragMode = mode;
+        _shirtDragStartPoint = p;
+        _shirtDragStartX = _shirtSelectedLayer.X;
+        _shirtDragStartY = _shirtSelectedLayer.Y;
+        _shirtDragStartW = _shirtSelectedLayer.W;
+        _shirtDragStartH = _shirtSelectedLayer.H;
+        _shirtDragStartFontSize = _shirtSelectedLayer.FontSize;
+        _shirtDragStartRotation = _shirtSelectedLayer.Rotation;
+        ShirtDesignerCanvasHost?.CaptureMouse();
+    }
+
+    private void ShirtDesignerCanvas_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_shirtDragMode == ShirtDragMode.None || _shirtSelectedLayer == null) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            EndShirtDrag();
+            return;
+        }
+        if (!TryShirtCanvasPoint(e, out var p)) return;
+        var layer = _shirtSelectedLayer;
+        if (_shirtDragMode == ShirtDragMode.Move)
+        {
+            layer.X = _shirtDragStartX + (p.X - _shirtDragStartPoint.X);
+            layer.Y = _shirtDragStartY + (p.Y - _shirtDragStartPoint.Y);
+            UpdateShirtGeometryBoxes(layer);
+        }
+        else if (layer.Type == "text")
+        {
+            double newH = Math.Max(8.0, _shirtDragStartH + (p.Y - _shirtDragStartPoint.Y));
+            double factor = newH / Math.Max(4.0, _shirtDragStartH);
+            layer.FontSize = Math.Clamp(_shirtDragStartFontSize * factor, 16.0, 400.0);
+            UpdateTextLayerSize(layer);
+            UpdateShirtGeometryBoxes(layer);
+            _shirtDesignerLoading = true;
+            ShirtLayerFontSizeSlider.Value = Math.Clamp(layer.FontSize, 16, 260);
+            ShirtLayerFontSizeText.Text = $"Font size: {Math.Round(layer.FontSize)} px";
+            _shirtDesignerLoading = false;
+        }
+        else
+        {
+            var center = new Point(_shirtDragStartX + _shirtDragStartW / 2.0,
+                _shirtDragStartY + _shirtDragStartH / 2.0);
+            var startLocal = RotateShirtPoint(_shirtDragStartPoint, center, -_shirtDragStartRotation);
+            var nowLocal = RotateShirtPoint(p, center, -_shirtDragStartRotation);
+            layer.W = Math.Max(12.0, _shirtDragStartW + (nowLocal.X - startLocal.X));
+            layer.H = Math.Max(12.0, _shirtDragStartH + (nowLocal.Y - startLocal.Y));
+            UpdateShirtGeometryBoxes(layer);
+        }
+        ShirtDesignerCanvasImage.Source = RenderShirtBitmap(true, ShirtCanvasBitmapSize);
+        ScheduleShirtDesignerCommit(300);
+    }
+
+    private void ShirtDesignerCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_shirtDragMode == ShirtDragMode.None) return;
+        EndShirtDrag();
+        e.Handled = true;
+    }
+
+    private void ShirtDesignerCanvas_MouseLeave(object sender, MouseEventArgs e)
+    {
+        if (_shirtDragMode != ShirtDragMode.None) EndShirtDrag();
+    }
+
+    private void EndShirtDrag()
+    {
+        if (_shirtDragMode == ShirtDragMode.None) return;
+        _shirtDragMode = ShirtDragMode.None;
+        if (ShirtDesignerCanvasHost?.IsMouseCaptured == true)
+            ShirtDesignerCanvasHost.ReleaseMouseCapture();
+        UpdateShirtPropsPanel();
+        ScheduleShirtDesignerCommit(150);
+    }
+
+    private void SelectShirtLayer(ShirtLayer? layer)
+    {
+        _shirtSelectedLayer = layer;
+        _shirtDesignerLoading = true;
+        ShirtLayerList.SelectedItem = layer;
+        _shirtDesignerLoading = false;
+        UpdateShirtPropsPanel();
+        ShirtDesignerCanvasImage.Source = RenderShirtBitmap(true, ShirtCanvasBitmapSize);
+    }
+
+    private void RefreshShirtLayerList()
+    {
+        _shirtDesignerLoading = true;
+        ShirtLayerList.ItemsSource = null;
+        ShirtLayerList.ItemsSource = _shirtLayers;
+        ShirtLayerList.SelectedItem = _shirtSelectedLayer;
+        _shirtDesignerLoading = false;
+    }
+
+    private void UpdateShirtGeometryBoxes(ShirtLayer layer)
+    {
+        bool old = _shirtDesignerLoading;
+        _shirtDesignerLoading = true;
+        ShirtLayerXBox.Text = layer.X.ToString("0.#", CultureInfo.InvariantCulture);
+        ShirtLayerYBox.Text = layer.Y.ToString("0.#", CultureInfo.InvariantCulture);
+        ShirtLayerWBox.Text = layer.W.ToString("0.#", CultureInfo.InvariantCulture);
+        ShirtLayerHBox.Text = layer.H.ToString("0.#", CultureInfo.InvariantCulture);
+        _shirtDesignerLoading = old;
+    }
+
+    private void UpdateShirtPropsPanel()
+    {
+        _shirtDesignerLoading = true;
+        var layer = _shirtSelectedLayer;
+        if (layer == null)
+        {
+            ShirtLayerPropsPanel.Visibility = Visibility.Collapsed;
+            ShirtDesignerNoLayerText.Visibility = Visibility.Visible;
+            _shirtDesignerLoading = false;
+            return;
+        }
+        ShirtDesignerNoLayerText.Visibility = Visibility.Collapsed;
+        ShirtLayerPropsPanel.Visibility = Visibility.Visible;
+        ShirtDesignerLayerNameText.Text = layer.Name;
+        UpdateSwatchButton(ShirtLayerColorButton, layer.Color1, "Color");
+        bool pattern = layer.Type is "checker" or "stripes";
+        ShirtLayerColor2Button.Visibility = pattern ? Visibility.Visible : Visibility.Collapsed;
+        if (pattern) UpdateSwatchButton(ShirtLayerColor2Button, layer.Color2, "Color 2");
+        ShirtLayerXBox.Text = layer.X.ToString("0.#", CultureInfo.InvariantCulture);
+        ShirtLayerYBox.Text = layer.Y.ToString("0.#", CultureInfo.InvariantCulture);
+        ShirtLayerWBox.Text = layer.W.ToString("0.#", CultureInfo.InvariantCulture);
+        ShirtLayerHBox.Text = layer.H.ToString("0.#", CultureInfo.InvariantCulture);
+        bool isText = layer.Type == "text";
+        ShirtLayerWBox.IsEnabled = !isText;
+        ShirtLayerHBox.IsEnabled = !isText;
+        ShirtLayerRotationSlider.Value = Math.Clamp(layer.Rotation, -180, 180);
+        ShirtLayerRotationText.Text = $"Rotation: {Math.Round(layer.Rotation)}°";
+        ShirtLayerOpacitySlider.Value = Math.Clamp(layer.Opacity * 100.0, 0, 100);
+        ShirtLayerOpacityText.Text = $"Opacity: {Math.Round(layer.Opacity * 100.0)}%";
+        ShirtLayerPatternPanel.Visibility = pattern ? Visibility.Visible : Visibility.Collapsed;
+        ShirtLayerPatternSizeSlider.Value = Math.Clamp(layer.PatternSize, 8, 256);
+        ShirtLayerPatternSizeText.Text = $"Pattern size: {Math.Round(layer.PatternSize)} px";
+        ShirtLayerTextPanel.Visibility = isText ? Visibility.Visible : Visibility.Collapsed;
+        if (isText)
+        {
+            ShirtLayerTextBox.Text = layer.Text;
+            ShirtLayerFontBox.SelectedItem = layer.FontFamily;
+            ShirtLayerBoldCheck.IsChecked = layer.Bold;
+            ShirtLayerFontSizeSlider.Value = Math.Clamp(layer.FontSize, 16, 260);
+            ShirtLayerFontSizeText.Text = $"Font size: {Math.Round(layer.FontSize)} px";
+        }
+        bool isImage = layer.Type == "image";
+        ShirtLayerImagePanel.Visibility = isImage ? Visibility.Visible : Visibility.Collapsed;
+        if (isImage)
+            ShirtLayerImageNameText.Text = string.IsNullOrWhiteSpace(layer.ImagePath)
+                ? "" : Path.GetFileName(layer.ImagePath);
+        _shirtDesignerLoading = false;
+    }
+
+    private void RedrawShirtCanvas()
+    {
+        if (!_shirtDesignerOpen || _shirtBaseBitmap == null) return;
+        ShirtDesignerCanvasImage.Source = RenderShirtBitmap(true, ShirtCanvasBitmapSize);
+    }
+
+    private static ShirtLayer CloneShirtLayer(ShirtLayer layer) => new()
+    {
+        Type = layer.Type, Name = layer.Name, X = layer.X, Y = layer.Y, W = layer.W, H = layer.H,
+        Rotation = layer.Rotation, Opacity = layer.Opacity, Color1 = layer.Color1, Color2 = layer.Color2,
+        PatternSize = layer.PatternSize, Text = layer.Text, FontFamily = layer.FontFamily,
+        FontSize = layer.FontSize, Bold = layer.Bold, ImagePath = layer.ImagePath, Image = layer.Image,
+    };
+
+    private void ShirtDesignerAddLayer_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_shirtDesignerOpen || _shirtBaseBitmap == null) return;
+        if (sender is not Button { Tag: string tag }) return;
+        if (tag == "image")
+        {
+            var dlg = new OpenFileDialog
+            {
+                Title = "Choose logo image",
+                Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp|PNG image (*.png)|*.png|All files (*.*)|*.*",
+            };
+            if (dlg.ShowDialog(this) != true) return;
+            AddShirtLogoLayer(dlg.FileName);
+            return;
+        }
+        var layer = new ShirtLayer { Type = tag };
+        if (tag == "text")
+        {
+            layer.Name = $"Text {++_shirtLayerCounter}";
+            layer.X = 332; layer.Y = 420; layer.Text = "TEXT"; layer.FontSize = 96;
+            layer.Color1 = Colors.White; layer.Bold = true;
+            UpdateTextLayerSize(layer);
+        }
+        else if (tag is "checker" or "stripes")
+        {
+            layer.Name = (tag == "checker" ? "Checker " : "Stripes ") + (++_shirtLayerCounter);
+            layer.X = 0; layer.Y = 0; layer.W = ShirtTextureSize; layer.H = ShirtTextureSize;
+            layer.Color1 = Color.FromRgb(214, 42, 42); layer.Color2 = Colors.White; layer.PatternSize = 96;
+        }
+        else
+        {
+            string baseName = tag switch
+            {
+                "round" => "Rounded", "ellipse" => "Ellipse", "triangle" => "Triangle", _ => "Rectangle",
+            };
+            layer.Name = $"{baseName} {++_shirtLayerCounter}";
+            layer.Color1 = Color.FromRgb(24, 61, 122);
+        }
+        _shirtLayers.Insert(0, layer);
+        _shirtSelectedLayer = layer;
+        RefreshShirtLayerList();
+        UpdateShirtPropsPanel();
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(120);
+    }
+
+    private void AddShirtLogoLayer(string path)
+    {
+        var bmp = LoadBitmapFromFile(path);
+        if (bmp == null)
+        {
+            ShirtDesignerStatusText.Text = "Could not read logo image: " + Path.GetFileName(path);
+            return;
+        }
+        double maxSide = 380.0;
+        double scale = Math.Min(1.0, maxSide / Math.Max(bmp.PixelWidth, bmp.PixelHeight));
+        double w = bmp.PixelWidth * scale, h = bmp.PixelHeight * scale;
+        var layer = new ShirtLayer
+        {
+            Type = "image", Name = $"Logo {++_shirtLayerCounter}", Image = bmp, ImagePath = path,
+            X = (ShirtTextureSize - w) / 2.0, Y = (ShirtTextureSize - h) / 2.0, W = w, H = h,
+        };
+        _shirtLayers.Insert(0, layer);
+        _shirtSelectedLayer = layer;
+        RefreshShirtLayerList();
+        UpdateShirtPropsPanel();
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(120);
+    }
+
+    private void ShirtDesignerLayerAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string action }) return;
+        if (action == "clear")
+        {
+            _shirtLayers.Clear();
+            _shirtSelectedLayer = null;
+            RefreshShirtLayerList();
+            UpdateShirtPropsPanel();
+            RedrawShirtCanvas();
+            ScheduleShirtDesignerCommit(120);
+            return;
+        }
+        if (_shirtSelectedLayer == null) return;
+        var layer = _shirtSelectedLayer;
+        int idx = _shirtLayers.IndexOf(layer);
+        if (idx < 0) return;
+        if (action == "up" && idx > 0)
+        {
+            _shirtLayers.RemoveAt(idx);
+            _shirtLayers.Insert(idx - 1, layer);
+        }
+        else if (action == "down" && idx < _shirtLayers.Count - 1)
+        {
+            _shirtLayers.RemoveAt(idx);
+            _shirtLayers.Insert(idx + 1, layer);
+        }
+        else if (action == "copy")
+        {
+            var copy = CloneShirtLayer(layer);
+            copy.Name = layer.Name + " copy";
+            _shirtLayers.Insert(idx, copy);
+            _shirtSelectedLayer = copy;
+        }
+        else if (action == "delete")
+        {
+            _shirtLayers.RemoveAt(idx);
+            _shirtSelectedLayer = _shirtLayers.Count == 0 ? null
+                : _shirtLayers[Math.Min(idx, _shirtLayers.Count - 1)];
+        }
+        RefreshShirtLayerList();
+        UpdateShirtPropsPanel();
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(120);
+    }
+
+    private void ShirtLayerList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_shirtDesignerLoading || !_shirtDesignerOpen) return;
+        var layer = ShirtLayerList.SelectedItem as ShirtLayer;
+        if (!ReferenceEquals(layer, _shirtSelectedLayer))
+        {
+            _shirtSelectedLayer = layer;
+            UpdateShirtPropsPanel();
+            RedrawShirtCanvas();
+        }
+    }
+
+    private void ShirtDesignerBaseColorButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (PickColor(_shirtBaseColor, out var picked))
+        {
+            _shirtBaseColor = picked;
+            UpdateSwatchButton(ShirtDesignerBaseColorButton, _shirtBaseColor, "Color");
+        }
+    }
+
+    private void ShirtDesignerBaseStrengthSlider_ValueChanged(object sender,
+        RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (ShirtDesignerBaseStrengthText != null)
+            ShirtDesignerBaseStrengthText.Text = $"{Math.Round(e.NewValue)}%";
+    }
+
+    private void ShirtDesignerApplyBaseColorButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shirtBasePixels == null) return;
+        var c = _shirtBaseColor;
+        int cr = c.R, cg = c.G, cb = c.B;
+        int mode = ShirtDesignerBaseModeBox.SelectedIndex;
+        double strength = Math.Clamp(ShirtDesignerBaseStrengthSlider.Value / 100.0, 0.01, 1.0);
+        var px = _shirtBasePixels;
+        for (int i = 0; i < px.Length; i += 4)
+        {
+            int b = px[i], g = px[i + 1], r = px[i + 2];
+            double tr, tg, tb;
+            if (mode == 1)
+            {
+                double lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+                double f = 0.35 + 1.15 * lum;
+                tr = Math.Min(255.0, cr * f); tg = Math.Min(255.0, cg * f); tb = Math.Min(255.0, cb * f);
+            }
+            else if (mode == 2)
+            {
+                tr = cr; tg = cg; tb = cb;
+            }
+            else
+            {
+                tr = r * cr / 255.0; tg = g * cg / 255.0; tb = b * cb / 255.0;
+            }
+            px[i] = (byte)Math.Clamp((int)Math.Round(b * (1.0 - strength) + tb * strength), 0, 255);
+            px[i + 1] = (byte)Math.Clamp((int)Math.Round(g * (1.0 - strength) + tg * strength), 0, 255);
+            px[i + 2] = (byte)Math.Clamp((int)Math.Round(r * (1.0 - strength) + tr * strength), 0, 255);
+        }
+        RefreshShirtBaseBitmap();
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(120);
+        ShirtDesignerStatusText.Text = "Base color applied (" +
+            (mode == 1 ? "colorize" : mode == 2 ? "replace" : "tint") + ").";
+    }
+
+    private void ShirtDesignerResetBaseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shirtBaseOriginalPixels == null || _shirtBasePixels == null) return;
+        _shirtBaseOriginalPixels.CopyTo(_shirtBasePixels, 0);
+        RefreshShirtBaseBitmap();
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(120);
+        ShirtDesignerStatusText.Text = "Base image reset.";
+    }
+
+    private void ShirtLayerColorButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shirtSelectedLayer == null) return;
+        if (PickColor(_shirtSelectedLayer.Color1, out var picked))
+        {
+            _shirtSelectedLayer.Color1 = picked;
+            UpdateSwatchButton(ShirtLayerColorButton, picked, "Color");
+            RedrawShirtCanvas();
+            ScheduleShirtDesignerCommit(120);
+        }
+    }
+
+    private void ShirtLayerColor2Button_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shirtSelectedLayer == null) return;
+        if (PickColor(_shirtSelectedLayer.Color2, out var picked))
+        {
+            _shirtSelectedLayer.Color2 = picked;
+            UpdateSwatchButton(ShirtLayerColor2Button, picked, "Color 2");
+            RedrawShirtCanvas();
+            ScheduleShirtDesignerCommit(120);
+        }
+    }
+
+    private void ShirtLayerGeometryBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        ApplyShirtGeometryBoxes();
+        e.Handled = true;
+    }
+
+    private void ShirtLayerGeometryBox_LostFocus(object sender, RoutedEventArgs e) => ApplyShirtGeometryBoxes();
+
+    private void ApplyShirtGeometryBoxes()
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null) return;
+        var layer = _shirtSelectedLayer;
+        double Parse(string s, double fallback) =>
+            double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) &&
+            !double.IsNaN(v) && !double.IsInfinity(v) ? v : fallback;
+        layer.X = Parse(ShirtLayerXBox.Text, layer.X);
+        layer.Y = Parse(ShirtLayerYBox.Text, layer.Y);
+        if (layer.Type != "text")
+        {
+            layer.W = Math.Max(4.0, Parse(ShirtLayerWBox.Text, layer.W));
+            layer.H = Math.Max(4.0, Parse(ShirtLayerHBox.Text, layer.H));
+        }
+        UpdateShirtGeometryBoxes(layer);
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(150);
+    }
+
+    private void ShirtLayerRotationSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null) return;
+        _shirtSelectedLayer.Rotation = e.NewValue;
+        ShirtLayerRotationText.Text = $"Rotation: {Math.Round(e.NewValue)}°";
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(200);
+    }
+
+    private void ShirtLayerOpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null) return;
+        _shirtSelectedLayer.Opacity = Math.Clamp(e.NewValue / 100.0, 0.0, 1.0);
+        ShirtLayerOpacityText.Text = $"Opacity: {Math.Round(e.NewValue)}%";
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(200);
+    }
+
+    private void ShirtLayerPatternSizeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null) return;
+        _shirtSelectedLayer.PatternSize = Math.Max(8.0, e.NewValue);
+        ShirtLayerPatternSizeText.Text = $"Pattern size: {Math.Round(e.NewValue)} px";
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(200);
+    }
+
+    private void ShirtLayerText_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null || _shirtSelectedLayer.Type != "text") return;
+        _shirtSelectedLayer.Text = ShirtLayerTextBox.Text;
+        UpdateTextLayerSize(_shirtSelectedLayer);
+        UpdateShirtGeometryBoxes(_shirtSelectedLayer);
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(250);
+    }
+
+    private void ShirtLayerFontBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null ||
+            _shirtSelectedLayer.Type != "text") return;
+        if (ShirtLayerFontBox.SelectedItem is string family)
+        {
+            _shirtSelectedLayer.FontFamily = family;
+            UpdateTextLayerSize(_shirtSelectedLayer);
+            UpdateShirtGeometryBoxes(_shirtSelectedLayer);
+            RedrawShirtCanvas();
+            ScheduleShirtDesignerCommit(150);
+        }
+    }
+
+    private void ShirtLayerBoldCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null ||
+            _shirtSelectedLayer.Type != "text") return;
+        _shirtSelectedLayer.Bold = ShirtLayerBoldCheck.IsChecked == true;
+        UpdateTextLayerSize(_shirtSelectedLayer);
+        UpdateShirtGeometryBoxes(_shirtSelectedLayer);
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(150);
+    }
+
+    private void ShirtLayerFontSizeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_shirtDesignerLoading || _shirtSelectedLayer == null ||
+            _shirtSelectedLayer.Type != "text") return;
+        _shirtSelectedLayer.FontSize = Math.Max(4.0, e.NewValue);
+        ShirtLayerFontSizeText.Text = $"Font size: {Math.Round(e.NewValue)} px";
+        UpdateTextLayerSize(_shirtSelectedLayer);
+        UpdateShirtGeometryBoxes(_shirtSelectedLayer);
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(200);
+    }
+
+    private void ShirtLayerChangeImageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shirtSelectedLayer == null || _shirtSelectedLayer.Type != "image") return;
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose logo image",
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp|PNG image (*.png)|*.png|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var bmp = LoadBitmapFromFile(dlg.FileName);
+        if (bmp == null)
+        {
+            ShirtDesignerStatusText.Text = "Could not read logo image.";
+            return;
+        }
+        var layer = _shirtSelectedLayer;
+        double cx = layer.X + layer.W / 2.0, cy = layer.Y + layer.H / 2.0;
+        double scale = Math.Min(420.0 / bmp.PixelWidth, 420.0 / bmp.PixelHeight);
+        double w = bmp.PixelWidth * scale, h = bmp.PixelHeight * scale;
+        layer.Image = bmp; layer.ImagePath = dlg.FileName;
+        layer.W = w; layer.H = h; layer.X = cx - w / 2.0; layer.Y = cy - h / 2.0;
+        UpdateShirtPropsPanel();
+        RedrawShirtCanvas();
+        ScheduleShirtDesignerCommit(150);
+    }
+
+    private async void ShirtDesignerApplyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shirtDesignerCommitTimer != null) _shirtDesignerCommitTimer.Stop();
+        if (_shirtDesignerDirty || string.IsNullOrWhiteSpace(_selectedCharacterShirtFile))
+            CommitShirtDesignToPending();
+        if (string.IsNullOrWhiteSpace(_currentMod))
+        {
+            ShirtDesignerStatusText.Text = "Select a mod first.";
+            SetStatus("Select or create a mod first.");
+            return;
+        }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0)
+        {
+            ShirtDesignerStatusText.Text = "Enter the character ID and save the character first.";
+            SetStatus("Enter the character ID and save the character first.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_selectedCharacterShirtFile) ||
+            !File.Exists(_selectedCharacterShirtFile))
+        {
+            ShirtDesignerStatusText.Text = "Make a design change first.";
+            return;
+        }
+        var result = await RunToolAsync("Encoding shirt texture (DXT5)...",
+            "character-shirt", _currentMod!, id, _selectedCharacterShirtFile!);
+        if (result is { Ok: true })
+        {
+            LoadCharacters(id);
+            ShirtDesignerStatusText.Text = "Design imported into the mod.";
+            SetStatus($"Shirt texture updated for '{id}' in '{_currentMod}'.");
+            if (IsAutoPortraitEnabled())
+            {
+                var portrait = await UpdateCharacterPortraitAsync(id);
+                if (portrait is { Ok: true })
+                    SetStatus($"Shirt texture updated for '{id}' in '{_currentMod}'. Portrait updated.");
+                else if (portrait != null)
+                    ShowToolResult(portrait, "");
+            }
+        }
+        else
+        {
+            ShirtDesignerStatusText.Text = "Import failed: " + ShortMessage(result?.Message ?? "");
+            ShowToolResult(result, "");
+        }
     }
 
     // ------------------------------------------------------------------ audio tab

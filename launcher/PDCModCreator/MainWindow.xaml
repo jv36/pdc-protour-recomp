@@ -13,8 +13,7 @@
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
             <Setter Property="CaretBrush" Value="{StaticResource Ink}"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="8,4"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
@@ -595,7 +594,7 @@
                         <ColumnDefinition Width="14"/>
                         <ColumnDefinition Width="312"/>
                     </Grid.ColumnDefinitions>
-                    <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer x:Name="CharacterFormScroll" Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,0,6,0">
                         <TextBlock Text="Characters" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
                                    Margin="0,0,0,2"/>
@@ -720,6 +719,49 @@
                                    FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="2,4,0,0"/>
 
                         <Border Height="1" Background="#DDDDDD" Margin="0,8,0,8"/>
+                        <TextBlock Text="Player-select portrait" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="Face shown on the PlayerSelect big card and character squares (and other portrait spots). Auto-generates a headshot from the saved appearance, or choose your own PNG/JPG/DDS image."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="76" Height="76" CornerRadius="8" Background="#E9ECEF" ClipToBounds="True">
+                                <Grid>
+                                    <Image x:Name="CharacterPortraitImage" Stretch="UniformToFill"/>
+                                    <TextBlock x:Name="CharacterPortraitEmptyText" Text="No portrait yet" Foreground="#888888"
+                                               FontSize="9.5" TextWrapping="Wrap" TextAlignment="Center"
+                                               VerticalAlignment="Center" HorizontalAlignment="Center" Margin="4"/>
+                                </Grid>
+                            </Border>
+                            <StackPanel Grid.Column="2">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                                    <CheckBox x:Name="CharacterAutoPortraitCheck" Style="{StaticResource SettingCheck}"
+                                              IsChecked="True" Width="24" Height="24"/>
+                                    <TextBlock Text="Auto-update portrait on save / texture import" Foreground="#333333"
+                                               FontSize="10.5" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                                </StackPanel>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" x:Name="GenerateCharacterPortraitButton"
+                                            Content="Refresh from appearance" Style="{StaticResource BaseButton}"
+                                            Height="27" FontSize="10.5" Click="GenerateCharacterPortraitButton_Click"/>
+                                    <Button Grid.Column="2" x:Name="ChooseCharacterPortraitButton"
+                                            Content="Choose PNG/JPG&#x2026;" Style="{StaticResource BaseButton}"
+                                            Height="27" FontSize="10.5" Click="ChooseCharacterPortraitButton_Click"/>
+                                </Grid>
+                                <TextBlock x:Name="CharacterPortraitFileText" Text="Auto portrait from current appearance"
+                                           Foreground="#666666" FontSize="10" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <Border Height="1" Background="#DDDDDD" Margin="0,8,0,8"/>
                         <TextBlock Text="Face / skin texture (head &amp; arms)" Style="{StaticResource SectionTitle}"/>
                         <TextBlock Text="Edit the character's face/head or arms texture: export the current diffuse as a PNG guide, paint it, then import a PNG or matching DXT1/DXT5 DDS of the same size (head/arms are 1024x1024 on the stock bodies)."
                                    Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
@@ -761,6 +803,10 @@
                         <TextBlock Text="Shirt texture (diffuse)" Style="{StaticResource SectionTitle}"/>
                         <TextBlock Text="Export the current shirt texture as an editing guide PNG, edit it, then import a PNG (or matching DXT1/DXT5 DDS) of the same size."
                                    Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                        <Button x:Name="OpenShirtDesignerButton"
+                                Content="Open shirt designer (colors, shapes, text, logos)&#x2026;"
+                                Style="{StaticResource BaseButton}" Height="29" FontSize="11" Margin="0,0,0,5"
+                                Click="OpenShirtDesignerButton_Click"/>
                         <Grid Margin="0,0,0,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -861,6 +907,232 @@
                                        Foreground="#666666" FontSize="10" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
+
+                    <!-- EMBEDDED SHIRT DESIGNER (replaces the form scroll area while open) -->
+                    <Grid x:Name="ShirtDesignerPanel" Grid.Column="0" Visibility="Collapsed" Margin="0,0,6,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Shirt designer" FontSize="20" FontWeight="SemiBold"
+                                           Foreground="{StaticResource Ink}" Margin="0,0,0,1"/>
+                                <TextBlock x:Name="ShirtDesignerSubtitleText" Text="Edit the 1024×1024 shirt diffuse texture"
+                                           Foreground="#555555" FontSize="10.5" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" x:Name="ShirtDesignerApplyButton" Content="Import to mod"
+                                    Style="{StaticResource BaseButton}" Height="28" FontSize="10.5" Width="106"
+                                    Margin="0,0,6,0" VerticalAlignment="Center" Click="ShirtDesignerApplyButton_Click"/>
+                            <Button Grid.Column="2" x:Name="ShirtDesignerBackButton" Content="&#x2190; Back to character"
+                                    Style="{StaticResource BaseButton}" Height="28" FontSize="10.5" Width="138"
+                                    VerticalAlignment="Center" Click="ShirtDesignerBackButton_Click"/>
+                        </Grid>
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Width="252">
+                                <Border Width="252" Height="252" CornerRadius="10" BorderBrush="#DDDDDD"
+                                        BorderThickness="1" Background="#F2F2F2" ClipToBounds="True" Margin="0,0,0,4">
+                                    <Grid x:Name="ShirtDesignerCanvasHost" Background="Transparent" ClipToBounds="True"
+                                          MouseLeftButtonDown="ShirtDesignerCanvas_MouseLeftButtonDown"
+                                          MouseMove="ShirtDesignerCanvas_MouseMove"
+                                          MouseLeftButtonUp="ShirtDesignerCanvas_MouseLeftButtonUp"
+                                          MouseLeave="ShirtDesignerCanvas_MouseLeave">
+                                        <Image x:Name="ShirtDesignerCanvasImage" Stretch="Fill"/>
+                                    </Grid>
+                                </Border>
+                                <TextBlock Text="Drag a layer to move it; drag the square handle to resize it. Edits update the live character preview."
+                                           Foreground="#666666" FontSize="9.5" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                <Border Height="1" Background="#DDDDDD" Margin="0,0,0,6"/>
+                                <TextBlock Text="Base color" Style="{StaticResource SectionTitle}" FontSize="12"/>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="62"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="62"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" x:Name="ShirtDesignerBaseColorButton" Content="Color"
+                                            Style="{StaticResource BaseButton}" Height="26" FontSize="10"
+                                            Click="ShirtDesignerBaseColorButton_Click"/>
+                                    <ComboBox Grid.Column="2" x:Name="ShirtDesignerBaseModeBox"
+                                              Style="{StaticResource SettingCombo}" Height="26" FontSize="10"/>
+                                    <Button Grid.Column="4" x:Name="ShirtDesignerApplyBaseColorButton" Content="Apply"
+                                            Style="{StaticResource BaseButton}" Height="26" FontSize="10"
+                                            Click="ShirtDesignerApplyBaseColorButton_Click"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Strength" Foreground="#333333" FontSize="10.5"
+                                               VerticalAlignment="Center"/>
+                                    <Slider Grid.Column="2" x:Name="ShirtDesignerBaseStrengthSlider" Minimum="5"
+                                            Maximum="100" Value="100" VerticalAlignment="Center"
+                                            ValueChanged="ShirtDesignerBaseStrengthSlider_ValueChanged"/>
+                                    <TextBlock Grid.Column="4" x:Name="ShirtDesignerBaseStrengthText" Text="100%"
+                                               Foreground="#333333" FontSize="10.5" VerticalAlignment="Center"/>
+                                </Grid>
+                                <Button x:Name="ShirtDesignerResetBaseButton" Content="Reset base image"
+                                        Style="{StaticResource BaseButton}" Height="25" FontSize="10"
+                                        Click="ShirtDesignerResetBaseButton_Click"/>
+                            </StackPanel>
+                            <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Margin="0,0,4,0">
+                                    <TextBlock Text="Add layer" Style="{StaticResource SectionTitle}" FontSize="12"/>
+                                    <WrapPanel Margin="0,0,0,4">
+                                        <Button Content="Rectangle" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="rect" Click="ShirtDesignerAddLayer_Click"/>
+                                        <Button Content="Rounded" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="round" Click="ShirtDesignerAddLayer_Click"/>
+                                        <Button Content="Ellipse" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="ellipse" Click="ShirtDesignerAddLayer_Click"/>
+                                        <Button Content="Triangle" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="triangle" Click="ShirtDesignerAddLayer_Click"/>
+                                        <Button Content="Text" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="text" Click="ShirtDesignerAddLayer_Click"/>
+                                        <Button Content="Logo…" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="image" Click="ShirtDesignerAddLayer_Click"/>
+                                        <Button Content="Checker" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="checker" Click="ShirtDesignerAddLayer_Click"/>
+                                        <Button Content="Stripes" Style="{StaticResource BaseButton}" Width="64" Height="24"
+                                                FontSize="9.5" Margin="0,0,4,4" Tag="stripes" Click="ShirtDesignerAddLayer_Click"/>
+                                    </WrapPanel>
+                                    <TextBlock Text="Layers (top first)" Style="{StaticResource SmallLabel}"/>
+                                    <Border Background="#EDEDED" CornerRadius="8" Padding="3" Margin="0,0,0,4">
+                                        <ListBox x:Name="ShirtLayerList" Height="92" Background="Transparent"
+                                                 BorderThickness="0" SelectionChanged="ShirtLayerList_SelectionChanged"/>
+                                    </Border>
+                                    <UniformGrid Columns="5" Margin="0,0,0,6">
+                                        <Button Content="Up" Style="{StaticResource BaseButton}" Height="24" FontSize="9.5"
+                                                Margin="0,0,3,0" Tag="up" Click="ShirtDesignerLayerAction_Click"/>
+                                        <Button Content="Down" Style="{StaticResource BaseButton}" Height="24" FontSize="9.5"
+                                                Margin="0,0,3,0" Tag="down" Click="ShirtDesignerLayerAction_Click"/>
+                                        <Button Content="Copy" Style="{StaticResource BaseButton}" Height="24" FontSize="9.5"
+                                                Margin="0,0,3,0" Tag="copy" Click="ShirtDesignerLayerAction_Click"/>
+                                        <Button Content="Delete" Style="{StaticResource BaseButton}" Height="24" FontSize="9.5"
+                                                Margin="0,0,3,0" Tag="delete" Click="ShirtDesignerLayerAction_Click"/>
+                                        <Button Content="Clear" Style="{StaticResource BaseButton}" Height="24" FontSize="9.5"
+                                                Tag="clear" Click="ShirtDesignerLayerAction_Click"/>
+                                    </UniformGrid>
+                                    <TextBlock x:Name="ShirtDesignerNoLayerText" Text="Select or add a layer to edit its properties."
+                                               Foreground="#666666" FontSize="10.5" TextWrapping="Wrap"/>
+                                    <StackPanel x:Name="ShirtLayerPropsPanel" Visibility="Collapsed">
+                                        <TextBlock x:Name="ShirtDesignerLayerNameText" Text="Layer"
+                                                   Style="{StaticResource SectionTitle}" FontSize="12" Margin="0,0,0,4"/>
+                                        <WrapPanel Margin="0,0,0,4">
+                                            <Button x:Name="ShirtLayerColorButton" Content="Color" Style="{StaticResource BaseButton}"
+                                                    Width="72" Height="25" FontSize="10" Margin="0,0,4,0"
+                                                    Click="ShirtLayerColorButton_Click"/>
+                                            <Button x:Name="ShirtLayerColor2Button" Content="Color 2" Style="{StaticResource BaseButton}"
+                                                    Width="72" Height="25" FontSize="10"
+                                                    Click="ShirtLayerColor2Button_Click"/>
+                                        </WrapPanel>
+                                        <Grid Margin="0,0,0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="5"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="5"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="5"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="X" Style="{StaticResource SmallLabel}" FontSize="9.5"/>
+                                                <TextBox x:Name="ShirtLayerXBox" Style="{StaticResource FieldBox}" Height="25"
+                                                         FontSize="10.5" LostFocus="ShirtLayerGeometryBox_LostFocus"
+                                                         KeyDown="ShirtLayerGeometryBox_KeyDown"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Y" Style="{StaticResource SmallLabel}" FontSize="9.5"/>
+                                                <TextBox x:Name="ShirtLayerYBox" Style="{StaticResource FieldBox}" Height="25"
+                                                         FontSize="10.5" LostFocus="ShirtLayerGeometryBox_LostFocus"
+                                                         KeyDown="ShirtLayerGeometryBox_KeyDown"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="4">
+                                                <TextBlock Text="W" Style="{StaticResource SmallLabel}" FontSize="9.5"/>
+                                                <TextBox x:Name="ShirtLayerWBox" Style="{StaticResource FieldBox}" Height="25"
+                                                         FontSize="10.5" LostFocus="ShirtLayerGeometryBox_LostFocus"
+                                                         KeyDown="ShirtLayerGeometryBox_KeyDown"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="6">
+                                                <TextBlock Text="H" Style="{StaticResource SmallLabel}" FontSize="9.5"/>
+                                                <TextBox x:Name="ShirtLayerHBox" Style="{StaticResource FieldBox}" Height="25"
+                                                         FontSize="10.5" LostFocus="ShirtLayerGeometryBox_LostFocus"
+                                                         KeyDown="ShirtLayerGeometryBox_KeyDown"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock x:Name="ShirtLayerRotationText" Text="Rotation: 0°" Foreground="#333333"
+                                                   FontSize="10.5" Margin="0,4,0,0"/>
+                                        <Slider x:Name="ShirtLayerRotationSlider" Minimum="-180" Maximum="180" Value="0"
+                                                ValueChanged="ShirtLayerRotationSlider_ValueChanged"/>
+                                        <TextBlock x:Name="ShirtLayerOpacityText" Text="Opacity: 100%" Foreground="#333333"
+                                                   FontSize="10.5" Margin="0,2,0,0"/>
+                                        <Slider x:Name="ShirtLayerOpacitySlider" Minimum="0" Maximum="100" Value="100"
+                                                ValueChanged="ShirtLayerOpacitySlider_ValueChanged"/>
+                                        <StackPanel x:Name="ShirtLayerPatternPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                                            <TextBlock x:Name="ShirtLayerPatternSizeText" Text="Pattern size: 64 px"
+                                                       Foreground="#333333" FontSize="10.5"/>
+                                            <Slider x:Name="ShirtLayerPatternSizeSlider" Minimum="8" Maximum="256" Value="64"
+                                                    SmallChange="4" LargeChange="16"
+                                                    ValueChanged="ShirtLayerPatternSizeSlider_ValueChanged"/>
+                                        </StackPanel>
+                                        <StackPanel x:Name="ShirtLayerTextPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                                            <TextBlock Text="Text" Style="{StaticResource SmallLabel}" FontSize="9.5"/>
+                                            <TextBox x:Name="ShirtLayerTextBox" Style="{StaticResource FieldBox}" Height="27"
+                                                     FontSize="11" TextChanged="ShirtLayerText_Changed"/>
+                                            <Grid Margin="0,4,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="6"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <ComboBox Grid.Column="0" x:Name="ShirtLayerFontBox"
+                                                          Style="{StaticResource SettingCombo}" Height="27" FontSize="11"
+                                                          SelectionChanged="ShirtLayerFontBox_SelectionChanged"/>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <CheckBox x:Name="ShirtLayerBoldCheck" Style="{StaticResource SettingCheck}"
+                                                              Width="24" Height="24" Click="ShirtLayerBoldCheck_Click"/>
+                                                    <TextBlock Text="Bold" Foreground="#333333" FontSize="10.5"
+                                                               VerticalAlignment="Center" Margin="2,0,0,0"/>
+                                                </StackPanel>
+                                            </Grid>
+                                            <TextBlock x:Name="ShirtLayerFontSizeText" Text="Font size: 96 px"
+                                                       Foreground="#333333" FontSize="10.5" Margin="0,4,0,0"/>
+                                            <Slider x:Name="ShirtLayerFontSizeSlider" Minimum="16" Maximum="260" Value="96"
+                                                    SmallChange="4" LargeChange="16"
+                                                    ValueChanged="ShirtLayerFontSizeSlider_ValueChanged"/>
+                                        </StackPanel>
+                                        <StackPanel x:Name="ShirtLayerImagePanel" Visibility="Collapsed" Margin="0,4,0,0">
+                                            <Button x:Name="ShirtLayerChangeImageButton" Content="Replace logo image…"
+                                                    Style="{StaticResource BaseButton}" Height="26" FontSize="10.5"
+                                                    Click="ShirtLayerChangeImageButton_Click"/>
+                                            <TextBlock x:Name="ShirtLayerImageNameText" Text="" Foreground="#666666"
+                                                       FontSize="10" TextTrimming="CharacterEllipsis" Margin="2,3,0,0"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <TextBlock x:Name="ShirtDesignerStatusText" Text="" Foreground="#666666"
+                                               FontSize="10.5" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
                 </Grid>
             </Grid>
         </Border>

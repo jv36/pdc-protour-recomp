@@ -494,7 +494,7 @@ def _rasterize(draw_items: list, yaw_deg: float, width: int, height: int,
 
     all_pts = np.concatenate([p.reshape(-1, 3) for p, _n, _u, _t in draw_items], axis=0)
     all_pts = all_pts @ ry.T
-    if view == "head" and head_parts:
+    if view in ("head", "portrait") and head_parts:
         pts = np.concatenate(head_parts, axis=0) @ ry.T
     else:
         pts = all_pts
@@ -504,14 +504,27 @@ def _rasterize(draw_items: list, yaw_deg: float, width: int, height: int,
     bh = max(float(mx[1] - mn[1]), 1e-3)
     cx = float((mn[0] + mx[0]) * 0.5)
     cy = float((mn[1] + mx[1]) * 0.5)
-    if view == "head":
+    if view == "portrait":
+        # Head-and-shoulders mugshot like the stock PlayerSelect portrait cells: front view,
+        # neutral slate background, slight margin above the hair and shoulders included.
+        frame = max(0.56, bh * 1.55)
+        cx = float((mn[0] + mx[0]) * 0.5)
+        cy = float(mn[1] - 0.035) + frame * 0.5
+        scale = min(width / frame, height / frame)
+        img = np.zeros((height, width, 4), dtype=np.float32)
+        top = np.array([96.0, 100.0, 108.0], dtype=np.float32) / 255.0
+        bot = np.array([58.0, 62.0, 68.0], dtype=np.float32) / 255.0
+        t = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+        img[..., :3] = top * (1.0 - t) + bot * t
+        img[..., 3] = 1.0
+    elif view == "head":
         # Keep a little neck/collar in frame and ensure a useful head size.
         target_h = max(bh * 1.45, 0.40)
         scale = min(width * 0.90 / bw, height * 0.92 / target_h)
+        img = np.zeros((height, width, 4), dtype=np.float32)
     else:
         scale = min(width * 0.94 / bw, height * 0.94 / bh)
-
-    img = np.zeros((height, width, 4), dtype=np.float32)
+        img = np.zeros((height, width, 4), dtype=np.float32)
     zbuf = np.full((height, width), -1e9, dtype=np.float32)
     light = np.array([-0.35, -0.45, 0.82], dtype=np.float32)
     light /= np.linalg.norm(light)
@@ -579,6 +592,50 @@ def _rasterize(draw_items: list, yaw_deg: float, width: int, height: int,
 
 # ------------------------------------------------------------------ public API
 
+def render_character_image(
+    ctx: GameContext,
+    *,
+    body: str,
+    skin_asset: str,
+    hair_asset: str,
+    eyeball_asset: str,
+    shirt_variant: str,
+    face_image: str | None = None,
+    arms_image: str | None = None,
+    shirt_image: str | None = None,
+    custom_skin_archive: str | None = None,
+    custom_shirt_archive: str | None = None,
+    angle_deg: float = -22.0,
+    view: str = "full",
+    size: tuple[int, int] | None = None,
+    max_texture_dim: int = 512,
+) -> tuple[int, int, bytes]:
+    """Render a preview image and return (width, height, rgba_bytes)."""
+    _require_numpy()
+    if view not in ("full", "head", "portrait"):
+        raise ToolkitError(
+            f"preview view must be 'full', 'head' or 'portrait', got {view!r}")
+    if size is None:
+        if view == "portrait":
+            size = (256, 256)
+        elif view == "head":
+            size = (320, 320)
+        else:
+            size = (360, 470)
+    width, height = int(size[0]), int(size[1])
+    if width < 64 or height < 64 or width > 1200 or height > 1600:
+        raise ToolkitError(f"preview size {width}x{height} is out of range")
+    draw_items, head_parts = _build_scene(
+        ctx, body=body, skin_asset=skin_asset, hair_asset=hair_asset,
+        eyeball_asset=eyeball_asset, shirt_variant=shirt_variant,
+        face_image=face_image, arms_image=arms_image, shirt_image=shirt_image,
+        custom_skin_archive=custom_skin_archive,
+        custom_shirt_archive=custom_shirt_archive,
+        max_texture_dim=max_texture_dim)
+    rgba = _rasterize(draw_items, float(angle_deg), width, height, view, head_parts)
+    return width, height, rgba.tobytes()
+
+
 def render_character_preview(
     ctx: GameContext,
     output: str,
@@ -599,24 +656,14 @@ def render_character_preview(
     max_texture_dim: int = 512,
 ) -> tuple[int, int, str]:
     """Render a preview PNG and return (width, height, output_path)."""
-    _require_numpy()
-    if view not in ("full", "head"):
-        raise ToolkitError(f"preview view must be 'full' or 'head', got {view!r}")
-    if size is None:
-        size = (320, 320) if view == "head" else (360, 470)
-    width, height = int(size[0]), int(size[1])
-    if width < 64 or height < 64 or width > 1200 or height > 1600:
-        raise ToolkitError(f"preview size {width}x{height} is out of range")
-    draw_items, head_parts = _build_scene(
+    width, height, rgba = render_character_image(
         ctx, body=body, skin_asset=skin_asset, hair_asset=hair_asset,
         eyeball_asset=eyeball_asset, shirt_variant=shirt_variant,
         face_image=face_image, arms_image=arms_image, shirt_image=shirt_image,
         custom_skin_archive=custom_skin_archive,
         custom_shirt_archive=custom_shirt_archive,
-        max_texture_dim=max_texture_dim)
-    rgba = _rasterize(draw_items, float(angle_deg), width, height, view, head_parts)
+        angle_deg=angle_deg, view=view, size=size, max_texture_dim=max_texture_dim)
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(texture.encode_png_rgba(width, height, rgba.tobytes(),
-                                           include_alpha=True))
+    out.write_bytes(texture.encode_png_rgba(width, height, rgba, include_alpha=True))
     return width, height, str(out)

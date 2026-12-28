@@ -1343,3 +1343,189 @@ def export_character_skin(ctx: GameContext, mod: str, char_id: str, part: str,
     ref = _find_skin_diffuse(raw, part)
     out = _export_dds_rscf(raw, ref, output, opaque)
     return out, ref.name
+
+# --------------------------------------------------------------------- portraits + shirt templates
+
+# Blank, unused 256x256 cells in the PlayerSelect portrait atlas
+# (\graphics\2010_menus\player_select\player_select_texture_nextgen.tga, 2048x1024 DXT1,
+# 8 columns x 4 rows). The stock 18 pro cells and the 3 custom silhouettes are left intact;
+# new characters get one of these cells and the runtime redirects their portrait UVs.
+PORTRAIT_CELLS = [
+    (0, 0), (6, 1), (0, 2), (3, 2), (6, 2), (7, 2), (1, 3), (2, 3), (3, 3),
+]
+PORTRAIT_ATLAS_SUBSTR = "player_select_texture_nextgen"
+PORTRAIT_GUI_ASSETS = [
+    "GUIMenu/Front_End.guiBE",
+    "GUIMenu/InGame.guiBE",
+    "GUIMenu/loader.guiBE",
+]
+
+
+def _portrait_canvas(rgba: bytes | bytearray, width: int, height: int) -> bytes:
+    """Center-crop/resize an image to 256x256 and composite it over the portrait background."""
+    out = bytearray(256 * 256 * 4)
+    for y in range(256):
+        t = y / 255.0
+        br = int(round(96.0 * (1.0 - t) + 58.0 * t))
+        bg = int(round(100.0 * (1.0 - t) + 62.0 * t))
+        bb = int(round(108.0 * (1.0 - t) + 68.0 * t))
+        row = y * 256 * 4
+        for x in range(256):
+            o = row + x * 4
+            out[o] = br
+            out[o + 1] = bg
+            out[o + 2] = bb
+            out[o + 3] = 255
+    side = min(width, height)
+    sx0 = (width - side) // 2
+    sy0 = (height - side) // 2
+    for y in range(256):
+        sy = sy0 + min(side - 1, int((y + 0.5) * side / 256.0))
+        row = y * 256 * 4
+        srow = sy * width * 4
+        for x in range(256):
+            sx = sx0 + min(side - 1, int((x + 0.5) * side / 256.0))
+            so = srow + sx * 4
+            a = rgba[so + 3] / 255.0
+            o = row + x * 4
+            if a >= 0.999:
+                out[o] = rgba[so]
+                out[o + 1] = rgba[so + 1]
+                out[o + 2] = rgba[so + 2]
+            elif a > 0.0:
+                out[o] = int(round(rgba[so] * a + out[o] * (1.0 - a)))
+                out[o + 1] = int(round(rgba[so + 1] * a + out[o + 1] * (1.0 - a)))
+                out[o + 2] = int(round(rgba[so + 2] * a + out[o + 2] * (1.0 - a)))
+    return bytes(out)
+
+
+def _portrait_from_image(path: str) -> bytes:
+    src = Path(path)
+    if not src.is_file():
+        raise ToolkitError(f"portrait image not found: {path}")
+    try:
+        width, height, rgba, _is_dds = texture.load_image_rgba(str(src))
+    except texture.TextureError as exc:
+        raise ToolkitError(f"cannot read portrait image {path}: {exc}") from exc
+    return _portrait_canvas(bytes(rgba), width, height)
+
+
+def _portrait_from_appearance(ctx: GameContext, mod: str, entry: dict) -> bytes:
+    from . import preview
+    body = entry.get("body", "Cust_Man_00")
+    if body not in CUSTOM_BODIES:
+        raise ToolkitError(f"character has invalid body model {body!r}")
+    skin_asset = _normalize_skin_asset(body, entry.get("skin_asset"))
+    hair_asset = _normalize_hair_asset(body, entry.get("hair_asset"))
+    eyeball_asset = _normalize_eyeball_asset(body, entry.get("eyeball_asset"))
+    shirt = str(entry.get("shirt", "05")).zfill(2)
+    if shirt not in SHIRT_VARIANTS:
+        raise ToolkitError(f"character has invalid shirt variant {shirt!r}")
+    prefix = entry.get("prefix") or ""
+    custom_skin = None
+    custom_shirt = None
+    if prefix:
+        p = ctx.mod_path(mod) / "Chars" / f"{prefix}_Skin_01.asrBE"
+        if p.is_file():
+            custom_skin = str(p)
+        p = ctx.mod_path(mod) / "Chars" / f"{prefix}_Shirt_01.asrBE"
+        if p.is_file():
+            custom_shirt = str(p)
+    _w, _h, rgba = preview.render_character_image(
+        ctx, body=body, skin_asset=skin_asset, hair_asset=hair_asset,
+        eyeball_asset=eyeball_asset, shirt_variant=shirt,
+        custom_skin_archive=custom_skin, custom_shirt_archive=custom_shirt,
+        angle_deg=0.0, view="portrait", size=(256, 256), max_texture_dim=512)
+    return bytes(rgba)
+
+
+def _patch_portrait_atlas(ctx: GameContext, mod: str, col: int, row: int,
+                          blocks: bytes) -> list[str]:
+    written = []
+    for rel in PORTRAIT_GUI_ASSETS:
+        try:
+            data = bytearray(ctx.read_mod_or_asset_raw(mod, rel))
+        except ToolkitError:
+            continue
+        ref = None
+        for r in asura.iter_rscf_resources(data):
+            if r.kind == 2 and PORTRAIT_ATLAS_SUBSTR in r.name.lower():
+                ref = r
+                break
+        if ref is None:
+            raise ToolkitError(f"portrait atlas texture not found in {rel}")
+        payload = bytes(data[ref.data_offset:ref.data_offset + ref.data_size])
+        try:
+            info = texture.parse_dds_header(payload)
+        except texture.TextureError as exc:
+            raise ToolkitError(f"portrait atlas in {rel}: {exc}") from exc
+        if (info.width, info.height, info.fourcc) != (2048, 1024, "DXT1"):
+            raise ToolkitError(
+                f"unexpected portrait atlas format in {rel}: {info.width}x{info.height} {info.fourcc}")
+        bx = info.width // 4
+        cell_bw = 256 // 4
+        if len(blocks) != cell_bw * cell_bw * 8:
+            raise ToolkitError("portrait DXT1 block data has an unexpected size")
+        row_bytes = cell_bw * 8
+        for by in range(cell_bw):
+            cell_blocks = (col * cell_bw) + (row * cell_bw + by) * bx
+            off = ref.data_offset + info.header_size + cell_blocks * 8
+            if off + row_bytes > ref.data_offset + ref.data_size:
+                raise ToolkitError(f"portrait atlas offset out of range in {rel}")
+            data[off:off + row_bytes] = blocks[by * row_bytes:(by + 1) * row_bytes]
+        ctx.write_mod_asset(mod, rel, bytes(data))
+        written.append(ctx.asset_rel(rel))
+    if not written:
+        raise ToolkitError("no GUI asset with the PlayerSelect portrait atlas was found")
+    return written
+
+
+def generate_character_portrait(ctx: GameContext, mod: str, char_id: str,
+                                image_path: str | None = None) -> dict:
+    """Set a new character's PlayerSelect portrait (auto headshot or supplied image)."""
+    data = load_characters(ctx, mod)
+    entry = _find_character(data, char_id)
+    if entry is None:
+        raise ToolkitError(f"character '{char_id}' not found in {CHAR_MANIFEST_FILE}")
+    if image_path:
+        rgba = _portrait_from_image(image_path)
+    else:
+        rgba = _portrait_from_appearance(ctx, mod, entry)
+    if len(rgba) != 256 * 256 * 4:
+        raise ToolkitError("portrait source must be 256x256 RGBA")
+    flats = [row * 8 + col for col, row in PORTRAIT_CELLS]
+    used = {int(e["portrait_cell"]) for e in data["characters"]
+            if e is not entry and isinstance(e.get("portrait_cell"), int)}
+    cell = entry.get("portrait_cell")
+    if not isinstance(cell, int) or cell not in flats or cell in used:
+        cell = next((v for v in flats if v not in used), None)
+    if cell is None:
+        raise ToolkitError(
+            "all 9 portrait slots in the PlayerSelect atlas are already used in this mod; "
+            "remove a character's portrait before adding another (characters without a "
+            "portrait keep the default silhouette)")
+    col, row = cell % 8, cell // 8
+    blocks = texture.encode_dxt_level(bytearray(rgba), 256, 256, "DXT1")
+    written = _patch_portrait_atlas(ctx, mod, col, row, blocks)
+    rel = f"portraits/{char_id}.png"
+    png = texture.encode_png_rgba(256, 256, rgba, include_alpha=False)
+    ctx.write_mod_asset(mod, rel, png)
+    entry["portrait_cell"] = cell
+    entry["portrait_image"] = rel
+    save_characters(ctx, mod, data)
+    return {"entry": entry, "cell": cell, "col": col, "row": row,
+            "portrait_image": rel, "assets": written}
+
+
+def export_stock_shirt_template(ctx: GameContext, output: str, body: str = "Cust_Man_00",
+                                shirt: str = "05", opaque: bool = False) -> tuple[str, str]:
+    """Export a stock shirt diffuse as PNG/DDS (base template for the shirt designer)."""
+    if body not in CUSTOM_BODIES:
+        raise ToolkitError(f"unknown body model '{body}'")
+    shirt_no = str(shirt).zfill(2)
+    if shirt_no not in SHIRT_VARIANTS:
+        raise ToolkitError(f"shirt variant must be 01..17, got {shirt!r}")
+    raw = ctx.read_asset_raw(ctx.asset_rel(f"Chars/{body}_Shirt_{shirt_no}.asrBE"))
+    ref = _find_shirt_diffuse(raw)
+    out = _export_dds_rscf(raw, ref, output, opaque)
+    return out, ref.name

@@ -490,6 +490,23 @@ def cmd_character_preview(ctx: GameContext, args) -> int:
     return 0
 
 
+def cmd_character_portrait(ctx: GameContext, args) -> int:
+    info = project.generate_character_portrait(
+        ctx, args.mod, args.id, args.image or None)
+    entry = info["entry"]
+    print(f"portrait updated for '{entry.get('id')}' in mod '{args.mod}' "
+          f"(cell {info['col']},{info['row']} -> {info['portrait_image']}; "
+          f"patched {len(info['assets'])} GUI asset(s))")
+    return 0
+
+
+def cmd_character_shirt_template(ctx: GameContext, args) -> int:
+    out, tex_name = project.export_stock_shirt_template(
+        ctx, args.output, body=args.body, shirt=args.shirt, opaque=args.opaque)
+    print(f"exported shirt template {tex_name} ({args.body} shirt {args.shirt}) -> {out}")
+    return 0
+
+
 def cmd_character_song(ctx: GameContext, args) -> int:
     rel = project.set_character_walkout_song(ctx, args.mod, args.id, args.wav)
     print(f"walkout song for '{args.id}' in mod '{args.mod}' set -> {rel}")
@@ -869,10 +886,26 @@ def build_parser() -> argparse.ArgumentParser:
                    help="pending PNG/DDS shirt texture to preview")
     p.add_argument("--angle", type=float, default=-22.0,
                    help="horizontal view angle in degrees (default -22)")
-    p.add_argument("--view", choices=["full", "head"], default="full",
-                   help="full-body or head close-up framing")
-    p.add_argument("--size", help="output size WIDTHxHEIGHT (default full 360x470, head 320x320)")
+    p.add_argument("--view", choices=["full", "head", "portrait"], default="full",
+                   help="full-body, head close-up or 256x256 PlayerSelect portrait framing")
+    p.add_argument("--size", help="output size WIDTHxHEIGHT (default full 360x470, head 320x320, portrait 256x256)")
     p.set_defaults(func=cmd_character_preview)
+
+    p = sub.add_parser("character-portrait",
+                       help="set a new character's PlayerSelect portrait (auto headshot or PNG/DDS)")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("image", nargs="?",
+                   help="optional 256x256-ish PNG/DDS portrait; omit to render from appearance")
+    p.set_defaults(func=cmd_character_portrait)
+
+    p = sub.add_parser("character-shirt-template",
+                       help="export a stock shirt diffuse texture as a PNG/DDS shirt-designer base")
+    p.add_argument("output", help="output .png (or .dds for the raw payload)")
+    p.add_argument("--body", choices=project.CUSTOM_BODIES, default="Cust_Man_00")
+    p.add_argument("--shirt", choices=project.SHIRT_VARIANTS, default="05")
+    p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
+    p.set_defaults(func=cmd_character_shirt_template)
 
     p = sub.add_parser("character-song", help="set a new character's walkout song (PCM/float WAV)")
     p.add_argument("mod")

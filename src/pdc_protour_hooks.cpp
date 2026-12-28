@@ -3807,6 +3807,7 @@ struct NewCharacterDef {
   int hair_index = 0;          // appearance bitfield hair / eyeball / glasses indices
   int eyeball_index = 0;
   int glasses_index = 0;
+  int portrait_cell = -1;      // PlayerSelect portrait atlas cell (flat 0..31, col+row*8)
   bool use_custom_skin = false;
   u32 stock_shirt_key = 0;
   u32 custom_shirt_key = 0;
@@ -3998,6 +3999,8 @@ void LoadNewCharacterDefsOnce() {
           field("eyeball_asset", female ? "Cust_Fem_eyeball_01" : "Cust_Man_eyeball_01");
       def.eyeball_index = ParseEyeballIndex(def.eyeball_asset, female);
       def.glasses_index = 0;  // the custom appearance table has no glasses entries
+      def.portrait_cell = static_cast<int>(num("portrait_cell", -1));
+      if (def.portrait_cell < 0 || def.portrait_cell >= 32) def.portrait_cell = -1;
       if (def.prefix.empty()) {
         def.prefix = "ModChar0000";
       }
@@ -4297,11 +4300,11 @@ void InjectNewCharacters(u8* base, const PPCContext& caller_ctx) {
   REXLOG_INFO("MOD CHAR: injected {} new roster character(s) (dplr count {} -> {}), array {:#x}",
               n, old_count, new_count, array_addr);
   for (const auto& def : st.defs) {
-    REXLOG_INFO("MOD CHAR:   '{} {}' id={} obj={:#x} body={} skin={} hair={} eyes={} shirt_slot=v{:02d} skin_slot=v{:02d}{} song={}",
+    REXLOG_INFO("MOD CHAR:   '{} {}' id={} obj={:#x} body={} skin={} hair={} eyes={} shirt_slot=v{:02d} skin_slot=v{:02d}{} portrait_cell={} song={}",
                 def.first, def.last, def.id, def.guest_obj, def.body, def.skin_asset,
                 def.hair_asset, def.eyeball_asset, def.lookup_shirt_index + 1,
                 def.lookup_skin_index + 1, def.use_custom_skin ? " (custom skin)" : "",
-                def.walkout_song.empty() ? "(generic)" : def.walkout_song);
+                def.portrait_cell, def.walkout_song.empty() ? "(generic)" : def.walkout_song);
   }
 }
 
@@ -4371,6 +4374,36 @@ REX_DETOUR(sub_8213DFF0, u32, (PPCContext& ctx, u32 key)) {
     }
   }
   return original(ctx, key);
+}
+
+// PlayerSelect / Results / InGame portrait lookup (sub_8232E6C0(obj, out1, out2)).
+// The stock routine maps the dplr category byte at obj+121 to a 256x256 cell of the
+// player_select_texture_nextgen atlas and writes four floats (u0,v0,u1,v1) to out2.
+// New characters get a blank atlas cell patched with their generated portrait by the
+// toolkit mod GUI overlays; return that cell's UV rectangle for them.
+REX_DETOUR(sub_8232E6C0, void, (PPCContext& ctx, u32 obj, u32 out1, u32 out2)) {
+  original(ctx, obj, out1, out2);
+  if (obj < 0x10000 || out2 < 0x10000) return;
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (!base) return;
+  const int category = base[obj + 121];
+  const auto& defs = NCState().defs;
+  for (size_t k = 0; k < defs.size(); ++k) {
+    const auto& def = defs[k];
+    if (def.portrait_cell < 0) continue;
+    if (obj != def.guest_obj && category != 100 + static_cast<int>(k)) continue;
+    const int col = def.portrait_cell % 8;
+    const int row = def.portrait_cell / 8;
+    const float u0 = static_cast<float>(col * 128) / 1024.0f;
+    const float v0 = static_cast<float>(row * 128) / 512.0f;
+    const float u1 = static_cast<float>(col * 128 + 127) / 1024.0f;
+    const float v1 = static_cast<float>(row * 128 + 127) / 512.0f;
+    WriteBe32(base, out2 + 0, std::bit_cast<u32>(u0));
+    WriteBe32(base, out2 + 4, std::bit_cast<u32>(v0));
+    WriteBe32(base, out2 + 8, std::bit_cast<u32>(u1));
+    WriteBe32(base, out2 + 12, std::bit_cast<u32>(v1));
+    return;
+  }
 }
 
 // Walk-out music / DMT selection for new roster characters.
