@@ -1,4 +1,4 @@
-# Asset and gameplay mods - research notes (branch `mods`)
+# Asset and gameplay mods - research notes
 
 **Status: modding foundation + toolkit are in place.** The game loads raw, uncompressed
 Asura assets from stacked VFS overlay folders (`mods/`), the whole asset tree has been
@@ -6,10 +6,12 @@ unpacked and catalogued, and `tools/pdcmod.py` creates and edits mods (CLI + wiz
 `docs/MODS_TOOLKIT.md`). Verified on the running game: text edits in the main menu,
 swapping a character model between slots, replacing the dartboard in an arena (textures and
 model/material swap), custom dartboard/arena/surround/scoreboard texture imports, a custom
-between-sets song driven by `mod.json`, and a top-right TV-channel watermark overlay during
-matches. The built-in between-sets track ("Chase the Sun") is now a default game feature: it
-plays during set breaks without requiring any mod, offline and online. Gameplay/table mods
-(extra roster slots, new venues) are understood and scoped below.
+between-sets song driven by `mod.json`, a top-right TV-channel watermark overlay during
+matches, and genuinely new playable roster characters (`characters.json` + `Chars/<prefix>*`
+overlays: real roster entries with custom shirt texture and walkout PCM WAV, usable offline
+and online). The built-in between-sets track ("Chase the Sun") is now a default game feature:
+it plays during set breaks without requiring any mod, offline and online. Gameplay/table mods
+(extra arenas) are understood and scoped below.
 
 Everything here was derived from our own copy of the game (`default.xex` + assets). No game
 files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/` are ignored.
@@ -45,8 +47,12 @@ files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/`
   to the install root by the launcher), in `audio\`, or under the game/assets tree/current
   working directory. If found, it is used automatically with no `mods/` folder required.
   Log line on startup: `MOD SETBREAK: using built-in between-sets song -> ...`.
+- New roster characters: the loader exports the active mod folders in priority order as
+  `PDC_MOD_DIRS`; the runtime new-character hook reads `characters.json` from each active
+  mod (and the mod's `Chars/`, `audio/` overlays are mounted by the normal VFS overlay).
+  `characters.json` is written by `pdcmod character-add` / Mod Creator's **Characters** tab.
 - Log line on startup: `mods: enabled '<name>' (<path>)` (plus
-  `mods: set-break song from ...`).
+  `mods: set-break song from ...`, `MOD CHAR: N new character definition(s) loaded`, ...).
 
 All runtime overrides stay optional: with no `mods/` folder the game behaves like `main`.
 
@@ -276,13 +282,13 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 |---|---|---|
 | Text / menu labels / dialogue text | Yes | Edit raw HTXT (keys hashed with `hash31`); keys and English text parsed (`Menu_En`: 1234 entries). |
 | Reskin/replace a character (model, textures, walk-in, darts, song) | Yes | Override `Chars/<slot>.asrBE`, `<slot>_Walkin.asrBE`, `Darts/<dart>.asrBE`, `Misc/Common.asrBE` name text, `Text/Menu` and DYMC/stream entries. Verified slot swap. |
-| Add a brand-new playable character | Table/hook work | Roster table is 26 fixed slots (18 pro + 8 custom). Options: (a) replace an existing pro/custom slot's assets+name (easy, no code); (b) runtime-hook the roster table/UI to add slots, reusing existing extra assets (`A_Jenkins`, `A_Tabern`) or new model files. `Common.asrBE` `dplr` supplies pro names/stats (70 records) and is itself moddable. |
+| Add a brand-new playable character | Yes (runtime roster hook + mod) | `pdcmod character-add MOD ID --first ... --last ... [--shirt-texture IMAGE] [--walkout WAV]` (or Mod Creator **Characters** tab) appends cloned `dplr` entries to the runtime roster before the 8 save custom slots, so they show in PlayerSelect and the online Personal Settings character list like default pros. Each uses one of the 8 in-game custom body models (`Cust_Man_00..05`, `Cust_Fem_00..01`), a stock shirt variant as mesh base (diffuse replaceable from PNG/DDS) and a unique 11-char prefix with `<prefix>.asrBE`, `<prefix>_Walkin.asrBE`, `<prefix>_Shirt_01.asrBE`. Walk-in music is a per-character PCM/float WAV mixed host-side. Online: both players need the same character mod installed. Verified offline and online. |
 | New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
 | Updated dartboard | Yes | Replace the diffuse DDS (`board_eclipse_prolg.tga`) with a custom PNG/DDS; swap the three board textures between arenas/trainer; `dartboard-model` swaps the `Board_Pro` payload + `MARE` material entry + trainer textures. Bump/lighting maps stored as `XPR2` are not freely editable. Verified. |
 | Arena backdrop / dartboard surround textures | Yes | Replace same-size DDS DXT1/DXT5 RSCF textures inside `Envs/Env_XX.xbox360` (stage, walls, banners, `env_02/gr_env_02_dartsurround_01.tga`, etc.) via `texture-set`. Verified. |
 | Scoreboard | Yes (HUD texture) | `GUIMenu/Hud.guiBE` `scorebar_texture.tga` restyles the match HUD panels; names/values are text/UI scripts (`UIMP`/`UIAN`) and not changed by texture edits. Arena `Scoreboard` model and `ae_scores.tga`/`jg_score_01.tga` can be overlaid the same way. Verified HUD texture. |
 | TV channel logo (top-right, matches) | Yes (host overlay) | Mod manifest `"tv_logo"` / `PDC_TV_LOGO` draws a PNG/JPG/BMP watermark in a click-through layered window during matches/walk-ons (hidden in menus); works offline and online, borderless/windowed. Verified. |
-| New walkout songs | Partly | `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable; swapping an existing XMA2 track/entry works entirely with asset edits. Truly new audio needs an XMA2 encoder (Xbox tool) because the title decodes XMA2. Custom slots 1-8 already exist. |
+| New walkout songs | Yes (per new character, PCM) | For existing pros, `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable and swapping an existing XMA2 track works; truly new XMA2 audio needs an Xbox encoder. New roster characters can instead use `pdcmod character-song MOD ID file.wav` (PCM/float WAV, resampled to 48 kHz stereo) mixed host-side during their walk-in; the default walk-in track is suppressed on that client. `sub_82342228` (DMT selection) is hooked and the walk-in lifecycle (`sub_82327F38`) stops the track when the walkout ends. Verified offline and online. |
 | Between-sets song | Built-in | Built-in default track ("Chase the Sun", `chasethesun.wav` next to the exe/payload) with no mod needed; a mod/env can still override it. Hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues, and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (48 kHz stereo) into the 6-channel float output frame during the break. The next set's first scored dart (`sub_82382AD0`) stops it. Works offline and in online matches. See proof of concept 4. |
 | New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
 
@@ -313,6 +319,15 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
   guest-rendered HUD; it was verified in borderless fullscreen and shows in desktop/screen
   captures (PrintWindow of the game window alone skips layered windows). Exclusive fullscreen
   was not tested and may hide it. It is client-side only (not synced online).
+- New roster characters are injected as ordinary `dplr` entries (`+121` category `100+k`) so
+  the existing PlayerSelect/online character-list filters include them next to the pros.
+  Their body/walk-in/shirt archives are copies of the game's in-game custom body assets
+  written into the mod by the toolkit (no game data is redistributed by the project itself),
+  with an optional custom shirt diffuse and a host-mixed PCM walkout song. For online
+  matches both computers must have the same character mod installed (roster order and
+  archive keys must match); the launcher's Mods tab packs/installs it like any mod. Custom
+  body meshes and XPR2 maps are not supported; shirt PNGs must match the base diffuse size
+  (e.g. 1024x1024).
 
 ## Mod creator toolkit
 
@@ -322,6 +337,7 @@ Use `tools/pdcmod.py` to build the folder layout above without hand-editing bina
 python tools\pdcmod.py new my-mod
 python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
 python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
+python tools\pdcmod.py character-add my-mod nova --first Nova --last Storm --body Cust_Man_00 --shirt 05 --shirt-texture shirt.png --walkout walkout.wav
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
 python tools\pdcmod.py dartboard-model my-mod 3 --source trainer
 python tools\pdcmod.py texture-set my-mod Envs/Env_03.xbox360 \graphics\board\board_eclipse_prolg.tga board.png
@@ -334,7 +350,8 @@ It includes a pure-Python XCTD/LZX unpacker (cached in `mods/.cache/`), text/AST
 texture editors, mod zip pack/install and an interactive `wizard`; `launcher/PDCModCreator`
 is a launcher-styled WPF UI over the same toolkit (including a **Textures** tab to browse
 and export existing textures as PNG editing guides, import replacements, swap the dartboard
-model/material and set the TV logo). Full command reference and limits:
+model/material and set the TV logo, and a **Characters** tab to add/edit new roster
+characters, import shirt textures and set walkout songs). Full command reference and limits:
 `docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)

@@ -41,6 +41,25 @@ python tools\pdcmod.py dartboard-model my-mod 3 --source trainer
 python tools\pdcmod.py tv-logo my-mod logo.png
 ```
 
+New playable roster characters (real roster entries, not save-file custom slots):
+
+```powershell
+# add a character using one of the 8 in-game custom body models
+python tools\pdcmod.py character-add my-mod nova --first Nova --last Storm --nickname "The Comet" `
+  --body Cust_Man_00 --shirt 05 --shirt-texture nova_shirt.png --walkout nova_walkout.wav --rank 7
+python tools\pdcmod.py character-list my-mod
+# edit just the shirt texture / walkout song later
+python tools\pdcmod.py character-shirt my-mod nova new_shirt.png
+python tools\pdcmod.py character-shirt-export my-mod nova nova_shirt_guide.png --opaque
+python tools\pdcmod.py character-song my-mod nova new_walkout.wav
+```
+
+`--shirt-texture` accepts a PNG (same size as the base shirt diffuse, e.g. 1024x1024) or
+a matching DXT1/DXT5 DDS; `--walkout` accepts any PCM (8/16-bit) or 32-bit float WAV (it
+is resampled to 48 kHz stereo at runtime). The toolkit copies the base body, walk-in and
+shirt archives from your own game files into `mods/<mod>/Chars/<prefix>*.asrBE` and stores
+`characters.json` in the mod folder.
+
 To target the repository's own extracted assets (`C:\pdc-protour\assets` + `mods/`) for
 dev runs (`run.cmd`), pass `--game .` (or set `PDC_GAME_DIR`):
 
@@ -75,7 +94,7 @@ python tools\pdcmod.py wizard
 
 | Command | What it does |
 |---|---|
-| `wizard [--name NAME]` | Interactive mod creator menu (text, character, dartboard, arena, FMV, song, between-sets song). |
+| `wizard [--name NAME]` | Interactive mod creator menu (text, character swap, dartboard, arena, FMV, song, between-sets song, new playable character). |
 | `new NAME [--description ...] [--author ...] [--no-activate]` | Create `mods/NAME/mod.json`, enable at highest priority. |
 | `where` | Print the resolved game folder, assets folder, mods folder and `active.txt`. |
 | `mods` | Show active order (`active.txt`) and inactive mods. |
@@ -98,6 +117,11 @@ python tools\pdcmod.py wizard
 | `texture-get ASSET NAME OUT [--opaque]` | Export a texture resource. `OUT.dds` writes the raw payload (any format); `OUT.png` decodes DDS DXT1/DXT5 to a PNG (RGBA by default; `--opaque` writes visible RGB only, ignoring the alpha mask — best for editing guides). |
 | `texture-export-all ASSET OUT_DIR [FILTER] [--dds] [--opaque]` | Bulk-export every DDS DXT1/DXT5 texture in an asset as PNG files (mirroring the texture folder layout; `--dds` writes raw DDS). `--opaque` writes visible RGB guides; `FILTER` limits by name substring; XPR2/unsupported textures are skipped/reported. |
 | `texture-set MOD ASSET NAME IMAGE [--keep-alpha]` | Replace a texture resource in a mod from a PNG (8-bit non-interlaced RGB/RGBA) or DDS (DXT1/DXT5). The target must be a DDS texture with the same dimensions/format/mip count; `XPR2` maps are read-only. `--keep-alpha` copies the target's original DXT5 alpha blocks into the new texture (so opaque RGB guide PNGs keep wire/rim/gloss masks intact). Works on env files and `GUIMenu/Hud.guiBE` (scorebar). |
+| `character-add MOD ID --first FIRST --last LAST [--nickname ...]` (alias `new-character`) | Add or update a genuinely new playable roster character in a mod (`characters.json`). Options: `--body Cust_Man_00..05/Cust_Fem_00..01`, `--shirt 01..17`, `--shirt-texture IMAGE` (PNG or matching DXT1/DXT5 DDS), `--walkout WAV`, `--rank`, `--average`, `--weight 14..29`, `--nationality`, `--base-pro`, `--no-activate`. Copies the base body/walk-in/shirt archives to `Chars/<prefix>*.asrBE` (the shirt with the custom texture applied) and enables the mod unless `--no-activate`. Existing custom shirt textures are preserved when updating other fields. |
+| `character-list MOD` | List the new roster characters defined in a mod with body/shirt, shirt texture and walkout song. |
+| `character-shirt MOD ID IMAGE` | Replace a new character's shirt diffuse texture from a PNG (same size as the base diffuse, e.g. 1024x1024) or matching DXT1/DXT5 DDS; rebuilds `Chars/<prefix>_Shirt_01.asrBE`. |
+| `character-shirt-export MOD ID OUT [--opaque]` | Export the character's current shirt diffuse as an editing-guide PNG (RGBA by default, `--opaque` drops alpha) or raw `.dds`. |
+| `character-song MOD ID WAV` | Copy a PCM/float WAV into the mod (`audio/char_<id>_walkout.wav`) as the character's walkout song; played on the host PCM mixer during their walk-in instead of the default walk-in track. |
 | `tv-logo MOD IMAGE` | Copy a PNG/JPG/BMP watermark into the mod (`tv_logo.<ext>`) and set `"tv_logo"` in `mod.json`; shown at top-right during walk-ons/matches (hidden in menus). |
 | `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
 | `fmv-swap MOD NAME FILE.bik` | Replace `FMV/NAME.bik` (e.g. `OG_logo`, `PDC_logo`, `Redoubt`). |
@@ -181,7 +205,15 @@ Tabs:
   - **Keep original alpha mask when importing PNG (DXT5)** (checked by default) copies the
     target's original DXT5 alpha blocks back after import, so editing the opaque RGB guide
     keeps the original wire/rim/gloss mask. Uncheck it when you deliberately edited alpha.
-- **Audio** — list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
+- **Characters** - manage new playable roster characters in the selected mod: choose an
+  existing character or start a **New** one, set ID/names/nickname/body model/shirt variant/
+  rank/average/weight/nationality, and **Save character to mod** (`character-add`). The
+  shirt section **export current shirt PNG** (editing guide), chooses a PNG/DDS and imports
+  it as the character's custom shirt texture (`character-shirt`); the walkout section picks
+  a PCM/float WAV and sets the character's walkout song (`character-song`). New characters
+  are injected into the real `dplr` roster and appear in PlayerSelect and the online
+  personal-settings character list after the pros (before saved custom slots).
+- **Audio** - list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
   the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
 
@@ -231,6 +263,21 @@ reports errors from the toolkit in the footer.
   wrote 111 nested PNGs from `Envs/Env_03.xbox360` in ~21 s (`texture-export-all`: 59 XPR2
   skipped, 3 cubemap/unsupported DDS reported); `GUIMenu/Hud.guiBE` exported 13 PNGs in ~2 s.
 - `song-swap` / `ASTS` round-trip is byte-identical when unchanged.
+- New roster characters (`character-add` / Mod Creator **Characters**):
+  - Offline Exhibition: `Nova Storm` (Cust_Man_00, shirt 05) as player 2 renders in
+    PlayerSelect, walkout (19 s) and in-match (opponent panel/gameplay); custom shirt PNG
+    (red/yellow stripes, then a blue/white checker re-imported via `character-shirt`) shows
+    in-game; a 4 s 22.05 kHz mono WAV was resampled to 192,000 stereo frames at 48 kHz,
+    played on the walkout and finished naturally; a 120 s WAV was stopped at the end of the
+    walkout (event 2/4, ~18.9 s, `walkout song stopped ... (walk-in ended)`).
+  - Online (two Release clients, local discovery): host selects `Nova Storm` from the
+    **Personal Settings** character dropdown in online Match Settings; the guest roster also
+    contains Rex/Nova and both clients load `ModNOVA0000*`, play the custom walkout WAV for
+    Nova (`MOD CHAR: playing walkout song for Nova Storm`) and render her (striped shirt) in
+    the walkout and gameplay. Saved custom character `probe` and default pros still render.
+- Mod Creator **Characters** tab (built Release exe): side-by-side layout compiled clean;
+  loads/saves characters through `character-add`/`character-shirt`/`character-song`
+  (UI automation verified — see `.tools` test logs).
 
 ## Limits / next iterations
 
@@ -241,6 +288,16 @@ reports errors from the toolkit in the footer.
 - `character-swap` swaps the model + walk-in animation only. Names/trivia/portraits live
   in `Text/Menu` and `GUIMenu/Front_End.guiBE`; darts are separate `Darts/*.asrBE` files.
   All can be overlaid manually or extended with new toolkit commands later.
+- New characters reuse one of the 8 in-game custom body models (`Cust_Man_00..05`,
+  `Cust_Fem_00..01`) and one of the 17 stock shirt variants as the mesh base. The shirt
+  diffuse is replaceable with a PNG of the same dimensions (typically 1024x1024; pure-Python
+  DXT5 encoder takes ~6 s) or a matching DXT1/DXT5 DDS; custom body meshes/other XPR2 maps
+  are not supported. Walkout songs accept PCM/float WAV (resampled to 48 kHz stereo in the
+  host mixer; no XMA2 needed). Online matches require **both** players to install the same
+  character mod (roster index/asset availability); the launcher's Mods tab can pack/install
+  it as a normal mod zip. Names are injected as real roster entries so every mode (and the
+  online character list) sees them just like the default pros; existing saves/characters
+  are untouched.
 - `dartboard-swap` targets `env_01..08` (not `Frontend.xbox360` yet); `arena-swap` does
   not rewrite tournament/venue text tables automatically.
 - `texture-get`/`texture-set` support DDS DXT1/DXT5 and 8-bit non-interlaced PNG only;

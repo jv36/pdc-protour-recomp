@@ -35,6 +35,10 @@ For now, fully working:
   (browse/export existing textures as opaque PNG guides, bulk PNG export, import PNG/DDS with
   optional DXT5 alpha-mask preservation, dartboard model/material swap) plus a client-side
   top-right **TV channel logo** overlay (`"tv_logo"` in `mod.json`) shown during matches
+- new playable roster characters: Mod Creator **Characters** tab / `pdcmod character-add`
+  injects genuinely new roster entries (real `dplr` entries, not in-game-creator save slots)
+  usable in every mode including online, reusing the in-game custom body assets with an
+  editable custom shirt texture (PNG/DDS) and walkout WAV (`character-shirt`, `character-song`)
 - built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
   automatically on set breaks offline and online, with mod/env overrides still supported)
 
