@@ -1,7 +1,7 @@
 <Window x:Class="PDCModCreator.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Pro Tour Mod Creator" Width="560" Height="600"
+        Title="Pro Tour Mod Creator" Width="640" Height="600"
         WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="False"
         WindowStartupLocation="CenterScreen" Background="{StaticResource Bg}"
         FontFamily="{StaticResource AppFont}"
@@ -86,6 +86,8 @@
                              GroupName="MainTabs" Checked="GraphicsTab_Checked"/>
                 <RadioButton x:Name="TexturesTab" Content="Textures" Style="{StaticResource TabRadio}"
                              GroupName="MainTabs" Checked="TexturesTab_Checked"/>
+                <RadioButton x:Name="CharactersTab" Content="Characters" Style="{StaticResource TabRadio}"
+                             GroupName="MainTabs" Checked="CharactersTab_Checked"/>
                 <RadioButton x:Name="AudioTab" Content="Audio" Style="{StaticResource TabRadio}"
                              GroupName="MainTabs" Checked="AudioTab_Checked"/>
             </StackPanel>
@@ -585,6 +587,159 @@
                                 Click="SetBreakSongButton_Click"/>
                     </Grid>
                 </StackPanel>
+
+                <!-- CHARACTERS TAB -->
+                <ScrollViewer x:Name="CharactersPanel" Visibility="Collapsed"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="Characters" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                                   Margin="0,0,0,2"/>
+                        <TextBlock Text="Add new playable roster characters (real roster entries usable in every mode, including online). Reuses the in-game custom body models with an editable shirt texture and walkout song."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,8"/>
+
+                        <Grid Margin="0,0,0,7">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="64"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Existing characters in this mod" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="CharacterListBox" Style="{StaticResource SettingCombo}" Height="28"
+                                          FontSize="11.5" SelectionChanged="CharacterList_SelectionChanged"/>
+                            </StackPanel>
+                            <Button Grid.Column="2" x:Name="NewCharacterButton" Content="New"
+                                    Style="{StaticResource BaseButton}" Height="28" FontSize="11"
+                                    VerticalAlignment="Bottom" Click="NewCharacterButton_Click"/>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.05*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="ID (letters/digits)" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterIdBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="First name" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterFirstBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="Last name" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterLastBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.25*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="1.05*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="0.65*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Nickname" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterNickBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Body model" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="CharacterBodyBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="Shirt" Style="{StaticResource SmallLabel}"/>
+                                <ComboBox x:Name="CharacterShirtBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,0,0,7">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Rank" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterRankBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="3-dart avg" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterAverageBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="Weight (g)" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterWeightBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="6">
+                                <TextBlock Text="Nationality #" Style="{StaticResource SmallLabel}"/>
+                                <TextBox x:Name="CharacterNationalityBox" Style="{StaticResource FieldBox}" Height="27" FontSize="11.5"/>
+                            </StackPanel>
+                        </Grid>
+                        <Button x:Name="SaveCharacterButton" Content="Save character to mod"
+                                Style="{StaticResource BaseButton}" Height="31" FontSize="12"
+                                Click="SaveCharacterButton_Click"/>
+                        <TextBlock x:Name="CharacterInfoText" Text="No character selected" Foreground="#666666"
+                                   FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="2,4,0,0"/>
+
+                        <Border Height="1" Background="#DDDDDD" Margin="0,8,0,8"/>
+                        <TextBlock Text="Shirt texture (diffuse)" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="Export the current shirt texture as an editing guide PNG, edit it, then import a PNG (or matching DXT1/DXT5 DDS) of the same size."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" x:Name="ExportCharacterShirtButton" Content="Export shirt PNG&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11"
+                                    Click="ExportCharacterShirtButton_Click"/>
+                            <Button Grid.Column="2" x:Name="ChooseCharacterShirtButton" Content="Choose PNG/DDS&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11"
+                                    Click="ChooseCharacterShirtButton_Click"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" x:Name="CharacterShirtFileText" Text="Shirt image: none selected"
+                                       Foreground="#666666" FontSize="10.5" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <Button Grid.Column="2" x:Name="SetCharacterShirtButton" Content="Import shirt texture"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11" Width="150"
+                                    Click="SetCharacterShirtButton_Click"/>
+                        </Grid>
+
+                        <Border Height="1" Background="#DDDDDD" Margin="0,4,0,8"/>
+                        <TextBlock Text="Walkout song" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="PCM or 32-bit float WAV played while walking out; replaces the default walk-in music for this character (any length, resampled to 48 kHz)."
+                                   Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" x:Name="ChooseCharacterWavButton" Content="Choose walkout WAV&#x2026;"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11"
+                                    Click="ChooseCharacterWavButton_Click"/>
+                            <Button Grid.Column="2" x:Name="SetCharacterWavButton" Content="Set walkout song"
+                                    Style="{StaticResource BaseButton}" Height="29" FontSize="11"
+                                    Click="SetCharacterWavButton_Click"/>
+                        </Grid>
+                        <TextBlock x:Name="CharacterWavFileText" Text="Walkout WAV: none selected" Foreground="#666666"
+                                   FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="2,4,0,0"/>
+                    </StackPanel>
+                </ScrollViewer>
             </Grid>
         </Border>
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -12,7 +13,40 @@ namespace PDCModCreator;
 
 public partial class MainWindow : Window
 {
-    private enum CreatorTab { Mod, Text, Graphics, Textures, Audio }
+    private enum CreatorTab { Mod, Text, Graphics, Textures, Characters, Audio }
+
+    private static readonly string[] CharacterBodies =
+    {
+        "Cust_Man_00", "Cust_Man_01", "Cust_Man_02",
+        "Cust_Man_03", "Cust_Man_04", "Cust_Man_05",
+        "Cust_Fem_00", "Cust_Fem_01",
+    };
+
+    private static readonly string[] CharacterShirts =
+    {
+        "01", "02", "03", "04", "05", "06", "07", "08", "09",
+        "10", "11", "12", "13", "14", "15", "16", "17",
+    };
+
+    private sealed class CharacterEntry
+    {
+        public string Id { get; set; } = "";
+        public string Prefix { get; set; } = "";
+        public string First { get; set; } = "";
+        public string Last { get; set; } = "";
+        public string Nickname { get; set; } = "";
+        public string Body { get; set; } = "Cust_Man_00";
+        public string Shirt { get; set; } = "05";
+        public string ShirtTexture { get; set; } = "";
+        public string WalkoutSong { get; set; } = "";
+        public int Rank { get; set; } = 50;
+        public double Average { get; set; } = 90.0;
+        public int Weight { get; set; } = 24;
+        public int Nationality { get; set; }
+        public override string ToString() =>
+            string.IsNullOrWhiteSpace(First) && string.IsNullOrWhiteSpace(Last)
+                ? Id : $"{First} {Last} ({Id})";
+    }
 
     private static readonly string[] TextFiles =
     {
@@ -103,6 +137,10 @@ public partial class MainWindow : Window
     private string? _selectedBreakSongFile;
     private string? _selectedTextureFile;
     private string? _selectedTvLogoFile;
+    private string? _selectedCharacterShirtFile;
+    private string? _selectedCharacterWavFile;
+    private bool _loadingCharacter;
+    private List<CharacterEntry> _characters = new();
     private string? _loadedTextFile;
     private string? _loadedTextureAsset;
     private List<TextItem> _allText = new();
@@ -140,6 +178,8 @@ public partial class MainWindow : Window
         FmvNameBox.ItemsSource = FmvNames;
         TextureSourceBox.ItemsSource = TextureSources;
         TextureEnvBox.ItemsSource = EnvNames;
+        CharacterBodyBox.ItemsSource = CharacterBodies;
+        CharacterShirtBox.ItemsSource = CharacterShirts;
 
         CharTargetBox.SelectedItem = "Taylor";
         CharSourceBox.SelectedItem = "A_Jenkins";
@@ -151,6 +191,9 @@ public partial class MainWindow : Window
         TextFileBox.SelectedIndex = 0;
         TextureSourceBox.SelectedIndex = 0;
         TextureEnvBox.SelectedItem = "env_03";
+        CharacterBodyBox.SelectedItem = "Cust_Man_00";
+        CharacterShirtBox.SelectedItem = "05";
+        ClearCharacterFields();
 
         ModsPathText.Text = _modsDir;
         _initializing = false;
@@ -268,8 +311,10 @@ public partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        ModTab.IsEnabled = TextTab.IsEnabled = GraphicsTab.IsEnabled = TexturesTab.IsEnabled = AudioTab.IsEnabled = !busy;
-        ModsPanel.IsEnabled = TextPanel.IsEnabled = GraphicsPanel.IsEnabled = TexturesPanel.IsEnabled = AudioPanel.IsEnabled = !busy;
+        ModTab.IsEnabled = TextTab.IsEnabled = GraphicsTab.IsEnabled = TexturesTab.IsEnabled =
+            CharactersTab.IsEnabled = AudioTab.IsEnabled = !busy;
+        ModsPanel.IsEnabled = TextPanel.IsEnabled = GraphicsPanel.IsEnabled = TexturesPanel.IsEnabled =
+            CharactersPanel.IsEnabled = AudioPanel.IsEnabled = !busy;
     }
 
     private static string ShortMessage(string message, int maxLines = 2)
@@ -316,12 +361,14 @@ public partial class MainWindow : Window
         TextPanel.Visibility = _tab == CreatorTab.Text ? Visibility.Visible : Visibility.Collapsed;
         GraphicsPanel.Visibility = _tab == CreatorTab.Graphics ? Visibility.Visible : Visibility.Collapsed;
         TexturesPanel.Visibility = _tab == CreatorTab.Textures ? Visibility.Visible : Visibility.Collapsed;
+        CharactersPanel.Visibility = _tab == CreatorTab.Characters ? Visibility.Visible : Visibility.Collapsed;
         AudioPanel.Visibility = _tab == CreatorTab.Audio ? Visibility.Visible : Visibility.Collapsed;
         Height = _tab switch
         {
             CreatorTab.Text => 668,
             CreatorTab.Graphics => 615,
             CreatorTab.Textures => 770,
+            CreatorTab.Characters => 830,
             CreatorTab.Audio => 612,
             _ => 600,
         };
@@ -356,6 +403,14 @@ public partial class MainWindow : Window
         await EnsureTexturesLoadedAsync();
     }
 
+    private void CharactersTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _tab = CreatorTab.Characters;
+        UpdateTabVisibility();
+        LoadCharacters();
+    }
+
     private async void AudioTab_Checked(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded) return;
@@ -386,6 +441,7 @@ public partial class MainWindow : Window
     {
         if (CurrentModText == null) return;
         CurrentModText.Text = string.IsNullOrWhiteSpace(_currentMod) ? "No mod selected" : $"Editing: {_currentMod}";
+        if (CharacterListBox != null) LoadCharacters();
         if (CurrentBreakSongText != null)
         {
             if (string.IsNullOrWhiteSpace(_currentMod))
@@ -887,6 +943,285 @@ public partial class MainWindow : Window
         {
             RefreshMods(mod);
             ShowToolResult(result, $"TV logo set in '{mod}' (shown top-right during matches).");
+        }
+        else ShowToolResult(result, "");
+    }
+
+    // ------------------------------------------------------------------ characters tab
+    private static string JStr(JsonElement el, string name, string def = "")
+    {
+        if (!el.TryGetProperty(name, out var p)) return def;
+        return p.ValueKind switch
+        {
+            JsonValueKind.String => p.GetString() ?? def,
+            JsonValueKind.Number => p.GetRawText(),
+            _ => def,
+        };
+    }
+
+    private static int JInt(JsonElement el, string name, int def = 0) =>
+        el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v) ? v : def;
+
+    private static double JDouble(JsonElement el, string name, double def = 0) =>
+        el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var v) ? v : def;
+
+    private void LoadCharacters(string? selectId = null)
+    {
+        if (CharacterListBox == null) return;
+        var list = new List<CharacterEntry>();
+        if (!string.IsNullOrWhiteSpace(_currentMod))
+        {
+            var path = Path.Combine(_modsDir, _currentMod, "characters.json");
+            try
+            {
+                if (File.Exists(path))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("characters", out var arr) &&
+                        arr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            if (el.ValueKind != JsonValueKind.Object) continue;
+                            var entry = new CharacterEntry
+                            {
+                                Id = JStr(el, "id"),
+                                Prefix = JStr(el, "prefix"),
+                                First = JStr(el, "first"),
+                                Last = JStr(el, "last"),
+                                Nickname = JStr(el, "nickname"),
+                                Body = JStr(el, "body", "Cust_Man_00"),
+                                Shirt = JStr(el, "shirt", "05").PadLeft(2, '0'),
+                                ShirtTexture = JStr(el, "shirt_texture"),
+                                WalkoutSong = JStr(el, "walkout_song"),
+                                Rank = JInt(el, "rank", 50),
+                                Average = JDouble(el, "average", 90.0),
+                                Weight = JInt(el, "weight", 24),
+                                Nationality = JInt(el, "nationality", 0),
+                            };
+                            if (!string.IsNullOrWhiteSpace(entry.Id)) list.Add(entry);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // The toolkit reports manifest errors on save; keep the UI usable.
+            }
+        }
+        _characters = list;
+        var wanted = selectId ?? (CharacterListBox.SelectedItem as CharacterEntry)?.Id;
+        _loadingCharacter = true;
+        CharacterListBox.ItemsSource = list;
+        CharacterEntry? pick = null;
+        if (!string.IsNullOrWhiteSpace(wanted))
+            pick = list.FirstOrDefault(c => string.Equals(c.Id, wanted, StringComparison.OrdinalIgnoreCase));
+        if (pick == null && list.Count > 0) pick = list[0];
+        CharacterListBox.SelectedItem = pick;
+        _loadingCharacter = false;
+        if (pick != null) PopulateCharacterFields(pick);
+        else ClearCharacterFields();
+    }
+
+    private void ClearCharacterFiles()
+    {
+        _selectedCharacterShirtFile = null;
+        _selectedCharacterWavFile = null;
+        if (CharacterShirtFileText != null) CharacterShirtFileText.Text = "Shirt image: none selected";
+        if (CharacterWavFileText != null) CharacterWavFileText.Text = "Walkout WAV: none selected";
+    }
+
+    private void ClearCharacterFields()
+    {
+        if (CharacterIdBox == null) return;
+        CharacterIdBox.Text = CharacterFirstBox.Text = CharacterLastBox.Text = CharacterNickBox.Text = "";
+        CharacterRankBox.Text = "50";
+        CharacterAverageBox.Text = "90";
+        CharacterWeightBox.Text = "24";
+        CharacterNationalityBox.Text = "0";
+        CharacterBodyBox.SelectedItem = "Cust_Man_00";
+        CharacterShirtBox.SelectedItem = "05";
+        CharacterInfoText.Text = "New character (not saved yet)";
+        ClearCharacterFiles();
+    }
+
+    private void PopulateCharacterFields(CharacterEntry c)
+    {
+        _loadingCharacter = true;
+        CharacterIdBox.Text = c.Id;
+        CharacterFirstBox.Text = c.First;
+        CharacterLastBox.Text = c.Last;
+        CharacterNickBox.Text = c.Nickname;
+        CharacterRankBox.Text = c.Rank.ToString(CultureInfo.InvariantCulture);
+        CharacterAverageBox.Text = c.Average.ToString("0.###", CultureInfo.InvariantCulture);
+        CharacterWeightBox.Text = c.Weight.ToString(CultureInfo.InvariantCulture);
+        CharacterNationalityBox.Text = c.Nationality.ToString(CultureInfo.InvariantCulture);
+        CharacterBodyBox.SelectedItem = CharacterBodies.Contains(c.Body) ? c.Body : "Cust_Man_00";
+        var shirt = c.Shirt.PadLeft(2, '0');
+        CharacterShirtBox.SelectedItem = CharacterShirts.Contains(shirt) ? shirt : "05";
+        _loadingCharacter = false;
+        var tex = string.IsNullOrWhiteSpace(c.ShirtTexture) ? "stock" : c.ShirtTexture;
+        var song = string.IsNullOrWhiteSpace(c.WalkoutSong) ? "default walk-in" : c.WalkoutSong;
+        CharacterInfoText.Text = $"Body {c.Body} · base shirt {shirt} · shirt texture: {tex} · walkout: {song}";
+        ClearCharacterFiles();
+    }
+
+    private void CharacterList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingCharacter) return;
+        if (CharacterListBox.SelectedItem is CharacterEntry c) PopulateCharacterFields(c);
+    }
+
+    private void NewCharacterButton_Click(object sender, RoutedEventArgs e)
+    {
+        _loadingCharacter = true;
+        CharacterListBox.SelectedItem = null;
+        _loadingCharacter = false;
+        ClearCharacterFields();
+        CharacterInfoText.Text = "New character (not saved yet)";
+        CharacterIdBox.Focus();
+    }
+
+    private static bool IsInt(string s, out int value) =>
+        int.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+
+    private static bool IsFloat(string s, out double value) =>
+        double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+    private async void SaveCharacterButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        var id = CharacterIdBox.Text.Trim();
+        var first = CharacterFirstBox.Text.Trim();
+        var last = CharacterLastBox.Text.Trim();
+        if (id.Length == 0 || first.Length == 0 || last.Length == 0)
+        {
+            SetStatus("Character ID, first name and last name are required.");
+            return;
+        }
+        if (!IsInt(CharacterRankBox.Text, out var rank) ||
+            !IsFloat(CharacterAverageBox.Text, out var average) ||
+            !IsInt(CharacterWeightBox.Text, out var weight) ||
+            !IsInt(CharacterNationalityBox.Text, out var nationality))
+        {
+            SetStatus("Rank, average, weight and nationality must be numbers.");
+            return;
+        }
+        var body = CharacterBodyBox.SelectedItem as string ?? "Cust_Man_00";
+        var shirt = CharacterShirtBox.SelectedItem as string ?? "05";
+        var args = new List<string>
+        {
+            "character-add", _currentMod, id, "--no-activate",
+            "--first", first, "--last", last, "--nickname", CharacterNickBox.Text.Trim(),
+            "--body", body, "--shirt", shirt,
+            "--rank", rank.ToString(CultureInfo.InvariantCulture),
+            "--average", average.ToString(CultureInfo.InvariantCulture),
+            "--weight", weight.ToString(CultureInfo.InvariantCulture),
+            "--nationality", nationality.ToString(CultureInfo.InvariantCulture),
+        };
+        var shirtFile = _selectedCharacterShirtFile;
+        var wavFile = _selectedCharacterWavFile;
+        if (!string.IsNullOrWhiteSpace(shirtFile) && File.Exists(shirtFile))
+        {
+            args.Add("--shirt-texture"); args.Add(shirtFile);
+        }
+        if (!string.IsNullOrWhiteSpace(wavFile) && File.Exists(wavFile))
+        {
+            args.Add("--walkout"); args.Add(wavFile);
+        }
+        var busy = shirtFile != null && File.Exists(shirtFile)
+            ? "Saving character and encoding shirt texture..." : "Saving character...";
+        var result = await RunToolAsync(busy, args.ToArray());
+        if (result is { Ok: true })
+        {
+            LoadCharacters(id);
+            SetStatus($"Saved character '{id}' in mod '{_currentMod}'.");
+        }
+        else ShowToolResult(result, "");
+    }
+
+    private void ChooseCharacterShirtButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose shirt texture (PNG or DDS)",
+            Filter = "Images (*.png;*.dds)|*.png;*.dds|PNG image (*.png)|*.png|DDS texture (*.dds)|*.dds|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        _selectedCharacterShirtFile = dlg.FileName;
+        CharacterShirtFileText.Text = "Shirt image: " + Path.GetFileName(dlg.FileName);
+        CharacterShirtFileText.ToolTip = dlg.FileName;
+    }
+
+    private async void ExportCharacterShirtButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0) { SetStatus("Select a character or enter its ID first."); return; }
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export shirt texture as PNG (editing guide)",
+            Filter = "PNG image (*.png)|*.png",
+            FileName = id + "_shirt.png",
+            DefaultExt = ".png",
+            AddExtension = true,
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        var result = await RunToolAsync("Exporting shirt texture...",
+            "character-shirt-export", _currentMod, id, dlg.FileName);
+        ShowToolResult(result, result is { Ok: true } ? $"Exported shirt texture: {dlg.FileName}" : "");
+    }
+
+    private async void SetCharacterShirtButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0) { SetStatus("Select a character or enter its ID first."); return; }
+        if (string.IsNullOrWhiteSpace(_selectedCharacterShirtFile) || !File.Exists(_selectedCharacterShirtFile))
+        {
+            SetStatus("Choose a shirt PNG or DDS first.");
+            return;
+        }
+        var result = await RunToolAsync("Encoding shirt texture (DXT5)...",
+            "character-shirt", _currentMod, id, _selectedCharacterShirtFile);
+        if (result is { Ok: true })
+        {
+            LoadCharacters(id);
+            SetStatus($"Shirt texture updated for '{id}' in '{_currentMod}'.");
+        }
+        else ShowToolResult(result, "");
+    }
+
+    private void ChooseCharacterWavButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Choose walkout song (PCM or float WAV)",
+            Filter = "WAV audio (*.wav)|*.wav|All files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        _selectedCharacterWavFile = dlg.FileName;
+        CharacterWavFileText.Text = "Walkout WAV: " + Path.GetFileName(dlg.FileName);
+        CharacterWavFileText.ToolTip = dlg.FileName;
+    }
+
+    private async void SetCharacterWavButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_currentMod)) { SetStatus("Select or create a mod first."); return; }
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length == 0) { SetStatus("Select a character or enter its ID first."); return; }
+        if (string.IsNullOrWhiteSpace(_selectedCharacterWavFile) || !File.Exists(_selectedCharacterWavFile))
+        {
+            SetStatus("Choose a walkout WAV first.");
+            return;
+        }
+        var result = await RunToolAsync("Setting walkout song...",
+            "character-song", _currentMod, id, _selectedCharacterWavFile);
+        if (result is { Ok: true })
+        {
+            LoadCharacters(id);
+            SetStatus($"Walkout song set for '{id}' in '{_currentMod}'.");
         }
         else ShowToolResult(result, "");
     }
