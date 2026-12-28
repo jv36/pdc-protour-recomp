@@ -195,6 +195,21 @@ class PdcProtourApp : public rex::app::TitleApp {
       }
     }
 
+    // Export the ordered active mod folders so runtime gameplay hooks (new roster characters,
+    // walkout songs, ...) can find each mod's manifest/assets next to the VFS overlays.
+    if (!mods.empty()) {
+      std::string mod_dirs;
+      for (const auto& mod : mods) {
+        if (!mod_dirs.empty()) {
+          mod_dirs.push_back(';');
+        }
+        mod_dirs += mod.string();
+      }
+      _putenv_s("PDC_MOD_DIRS", mod_dirs.c_str());
+    } else {
+      _putenv_s("PDC_MOD_DIRS", "");
+    }
+
     // Optional mod manifest feature: first active mod with "set_break_song" supplies the PCM WAV
     // played between sets (PDC_SET_BREAK_SONG / legacy PDC_180_SONG env vars still win when set).
     // Older mods using the former "180_song" manifest key are still accepted.
