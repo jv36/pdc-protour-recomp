@@ -735,3 +735,351 @@ def set_set_break_song(ctx: GameContext, mod: str, wav_path: str) -> tuple[str, 
     info["set_break_song"] = rel
     ctx.write_manifest(mod, info)
     return rel, str((ctx.mod_path(mod) / rel).resolve())
+
+
+
+# ---------------------------------------------------------------------------
+# New roster characters (actual dplr roster entries injected by the loader hook)
+# ---------------------------------------------------------------------------
+
+CUSTOM_BODIES = [
+    "Cust_Man_00", "Cust_Man_01", "Cust_Man_02",
+    "Cust_Man_03", "Cust_Man_04", "Cust_Man_05",
+    "Cust_Fem_00", "Cust_Fem_01",
+]
+CHAR_MANIFEST_FILE = "characters.json"
+SHIRT_VARIANTS = [f"{i:02d}" for i in range(1, 18)]
+
+_DEFAULT_COSMETICS = {
+    "man": {
+        "skin": "01",
+        "hair": "Hair_Male_00",
+        "eyeball": "Cust_Man_eyeball_01",
+        "glasses": "",
+    },
+    "fem": {
+        "skin": "01",
+        "hair": "Fem_Hair_01",
+        "eyeball": "Cust_Fem_eyeball_01",
+        "glasses": "",
+    },
+}
+
+
+def _character_gender(body: str) -> str:
+    return "fem" if body.startswith("Cust_Fem_") else "man"
+
+
+def load_characters(ctx: GameContext, mod: str) -> dict:
+    path = ctx.mod_path(mod) / CHAR_MANIFEST_FILE
+    if not path.is_file():
+        return {"characters": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ToolkitError(f"cannot read {path}: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("characters"), list):
+        return {"characters": []}
+    return data
+
+
+def save_characters(ctx: GameContext, mod: str, data: dict) -> None:
+    ctx.ensure_mod(mod)
+    path = ctx.mod_path(mod) / CHAR_MANIFEST_FILE
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def list_characters(ctx: GameContext, mod: str) -> list[dict]:
+    return list(load_characters(ctx, mod)["characters"])
+
+
+def _find_character(data: dict, char_id: str) -> dict | None:
+    wanted = char_id.strip().lower()
+    for entry in data["characters"]:
+        if str(entry.get("id", "")).strip().lower() == wanted:
+            return entry
+    return None
+
+
+def _make_prefix(char_id: str, others: list[str]) -> str:
+    import hashlib
+    clean = re.sub(r"[^A-Za-z0-9]", "", char_id).upper()
+    base = ("Mod" + clean)[:11]
+    digest = hashlib.sha1(char_id.encode("utf-8")).hexdigest().upper()
+    candidates = []
+    candidates.append((base + "0000000000")[:11])
+    for i in range(len(digest)):
+        for j in range(i + 1, len(digest) + 1):
+            token = digest[i:j]
+            candidates.append((base + token)[:11])
+            if len(candidates) > 200:
+                break
+    used = {str(x).upper() for x in others}
+    for cand in candidates:
+        cand = cand[:11]
+        if len(cand) == 11 and cand.upper() not in used:
+            return cand
+    n = 0
+    while True:
+        cand = ("Mod" + clean + f"{n:08d}")[:11]
+        if cand.upper() not in used:
+            return cand
+        n += 1
+
+
+def _character_body_assets(body: str) -> dict:
+    c = _DEFAULT_COSMETICS[_character_gender(body)]
+    return {
+        "body": body,
+        "skin_asset": f"{body}_Skin_{c['skin']}",
+        "hair_asset": c["hair"],
+        "eyeball_asset": c["eyeball"],
+        "glasses_asset": c["glasses"],
+    }
+
+
+def _find_shirt_diffuse(data: bytes | bytearray) -> asura.RscfRef:
+    """Locate the shirt diffuse texture RSCF resource in a custom shirt archive."""
+    candidates = []
+    for chunk in asura.iter_chunks(data):
+        if chunk.name != "RSCF":
+            continue
+        kind, dtype, dsize = struct.unpack_from(">III", data, chunk.body_offset)
+        if kind != 2:
+            continue
+        name_start = chunk.body_offset + 12
+        end = bytes(data).find(b"\0", name_start, min(chunk.body_end, name_start + 512))
+        if end < 0:
+            continue
+        name = bytes(data[name_start:end]).decode("latin1")
+        low = name.replace("/", "\\").lower()
+        if "\\genericshirts\\" in low:
+            if low.endswith(("_n.tga", "_nd.tga", "_mask.tga")):
+                continue
+            name_len = (end - name_start + 1 + 3) & ~3
+            candidates.append(asura.RscfRef(chunk, name, kind, dtype, dsize,
+                                            name_start + name_len))
+    if not candidates:
+        raise ToolkitError("no shirt diffuse texture found in shirt asset")
+    diffuse = [c for c in candidates if c.data_size > 100_000]
+    ref = max(diffuse or candidates, key=lambda c: c.data_size)
+    if data[ref.data_offset:ref.data_offset + 4] != b"DDS ":
+        raise ToolkitError(f"shirt texture {ref.name!r} is not a DDS payload")
+    return ref
+
+
+def _apply_shirt_texture(shirt_raw: bytearray, image_path: str) -> None:
+    """Replace the shirt diffuse DDS payload from a PNG or matching DDS file."""
+    ref = _find_shirt_diffuse(shirt_raw)
+    original = bytes(shirt_raw[ref.data_offset:ref.data_offset + ref.data_size])
+    try:
+        tinfo = texture.parse_dds_header(original)
+    except texture.TextureError as exc:
+        raise ToolkitError(f"shirt texture {ref.name!r}: {exc}") from exc
+    src = Path(image_path)
+    if not src.is_file():
+        raise ToolkitError(f"shirt texture image not found: {image_path}")
+    raw = src.read_bytes()
+    try:
+        if raw[:4] == b"DDS ":
+            iinfo = texture.parse_dds_header(raw)
+            if (iinfo.width, iinfo.height, iinfo.fourcc) != (
+                    tinfo.width, tinfo.height, tinfo.fourcc):
+                raise ToolkitError(
+                    f"shirt DDS must be {tinfo.width}x{tinfo.height} {tinfo.fourcc}, got "
+                    f"{iinfo.width}x{iinfo.height} {iinfo.fourcc}")
+            if len(raw) != len(original):
+                raise ToolkitError(
+                    f"shirt DDS is {len(raw)} bytes but the target texture is {len(original)} "
+                    f"bytes (keep the same {tinfo.mips} mip levels and format)")
+            new_payload = raw
+        elif raw[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h, rgba = texture.decode_png_rgba(raw)
+            if (w, h) != (tinfo.width, tinfo.height):
+                raise ToolkitError(
+                    f"shirt PNG is {w}x{h}, expected {tinfo.width}x{tinfo.height} "
+                    f"(same size as the base shirt texture)")
+            new_payload = texture.encode_dds_like(original, w, h, rgba)
+        else:
+            raise ToolkitError("shirt texture must be a PNG or DDS (DXT1/DXT5) file")
+    except texture.TextureError as exc:
+        raise ToolkitError(f"cannot encode shirt texture: {exc}") from exc
+    shirt_raw[ref.data_offset:ref.data_offset + ref.data_size] = new_payload
+
+
+def _copy_character_assets(ctx: GameContext, mod: str, entry: dict,
+                           shirt_texture: str | None = None,
+                           reuse_existing_shirt: bool = False) -> list[str]:
+    body = entry["body"]
+    prefix = entry["prefix"]
+    if body not in CUSTOM_BODIES:
+        raise ToolkitError(
+            f"unknown body model '{body}'; expected one of: {', '.join(CUSTOM_BODIES)}")
+    written = []
+    # Base body + walk-in animation under the new 11-char prefix.
+    for suffix, target_suffix in (("", ""), ("_Walkin", "_Walkin")):
+        src_rel = ctx.asset_rel(f"Chars/{body}{suffix}.asrBE")
+        raw = ctx.read_asset_raw(src_rel)
+        rel = f"Chars/{prefix}{target_suffix}.asrBE"
+        ctx.write_mod_asset(mod, rel, raw)
+        written.append(rel)
+    shirt_no = str(entry.get("shirt", "05")).zfill(2)
+    shirt_name = entry.get("shirt_asset") or f"{body}_Shirt_{shirt_no}"
+    rel = f"Chars/{prefix}_Shirt_01.asrBE"
+    existing = ctx.mod_path(mod) / rel
+    if reuse_existing_shirt and not shirt_texture and existing.is_file():
+        written.append(rel)
+        return written
+    src_rel = ctx.asset_rel(f"Chars/{shirt_name}.asrBE")
+    shirt_raw = bytearray(ctx.read_asset_raw(src_rel))
+    if shirt_texture:
+        _apply_shirt_texture(shirt_raw, image_path=shirt_texture)
+    ctx.write_mod_asset(mod, rel, bytes(shirt_raw))
+    written.append(rel)
+    return written
+
+
+def add_character(ctx: GameContext, mod: str, char_id: str, *,
+                  first: str, last: str, nickname: str = "",
+                  body: str = "Cust_Man_00", shirt: str = "05",
+                  skin_asset: str | None = None, hair_asset: str | None = None,
+                  eyeball_asset: str | None = None, glasses_asset: str | None = None,
+                  shirt_texture: str | None = None, walkout_song: str | None = None,
+                  rank: int = 50, average: float = 90.0, weight: int = 24,
+                  nationality: int = 0, base_pro: str = "Taylor") -> tuple[dict, list[str]]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", char_id):
+        raise ToolkitError("character id may contain only letters, digits, '_' and '-'")
+    if body not in CUSTOM_BODIES:
+        raise ToolkitError(f"unknown body model '{body}'; expected one of: {', '.join(CUSTOM_BODIES)}")
+    shirt_no = str(shirt).zfill(2)
+    if shirt_no not in SHIRT_VARIANTS:
+        raise ToolkitError(f"shirt variant must be 01..17, got {shirt!r}")
+    for label, value, limit in (("first name", first, 15), ("last name", last, 15),
+                                ("nickname", nickname, 23)):
+        if len(value) > limit:
+            raise ToolkitError(f"{label} is too long ({len(value)} > {limit} characters)")
+    if not first.strip() or not last.strip():
+        raise ToolkitError("first and last name are required")
+    if not (0 <= int(rank) <= 255):
+        raise ToolkitError("rank must be 0..255")
+    if not (14 <= int(weight) <= 29):
+        raise ToolkitError("weight must be 14..29 grams")
+    data = load_characters(ctx, mod)
+    entry = _find_character(data, char_id)
+    existing = dict(entry) if entry is not None else None
+    if entry is None:
+        other_prefixes = [e.get("prefix", "") for e in data["characters"]]
+        entry = {"id": char_id, "prefix": _make_prefix(char_id, other_prefixes)}
+        data["characters"].append(entry)
+    defaults = _character_body_assets(body)
+    entry.update({
+        "id": char_id,
+        "first": first.strip(),
+        "last": last.strip(),
+        "nickname": nickname.strip(),
+        "body": body,
+        "shirt": shirt_no,
+        "shirt_asset": f"{body}_Shirt_{shirt_no}",
+        "skin_asset": skin_asset or defaults["skin_asset"],
+        "hair_asset": hair_asset if hair_asset is not None else defaults["hair_asset"],
+        "eyeball_asset": eyeball_asset if eyeball_asset is not None else defaults["eyeball_asset"],
+        "glasses_asset": glasses_asset if glasses_asset is not None else defaults["glasses_asset"],
+        "rank": int(rank),
+        "average": float(average),
+        "weight": int(weight),
+        "nationality": int(nationality),
+        "base_pro": base_pro,
+    })
+    if walkout_song:
+        entry["walkout_song"], _ = _store_walkout_song(ctx, mod, entry, walkout_song)
+    if shirt_texture:
+        entry["shirt_texture"] = Path(shirt_texture).name
+    unchanged_shirt = (
+        existing is not None
+        and existing.get("body") == body
+        and str(existing.get("shirt", "")).zfill(2) == shirt_no
+        and existing.get("prefix") == entry.get("prefix")
+    )
+    written = _copy_character_assets(
+        ctx, mod, entry, shirt_texture=shirt_texture,
+        reuse_existing_shirt=unchanged_shirt)
+    save_characters(ctx, mod, data)
+    return entry, written
+
+
+def _store_walkout_song(ctx: GameContext, mod: str, entry: dict, wav_path: str) -> tuple[str, Path]:
+    src = Path(wav_path)
+    if not src.is_file():
+        raise ToolkitError(f"WAV file not found: {wav_path}")
+    payload = src.read_bytes()
+    if len(payload) < 44 or payload[:4] != b"RIFF" or payload[8:12] != b"WAVE":
+        raise ToolkitError("not a RIFF/WAVE file")
+    tag = struct.unpack_from("<H", payload, 20)[0]
+    if tag not in (1, 3):
+        raise ToolkitError(
+            f"walkout song must be PCM (tag 1) or float WAV (tag 3), got 0x{tag:04x}")
+    rel = f"audio/char_{entry['id']}_walkout.wav"
+    ctx.write_mod_asset(mod, rel, payload)
+    return rel, (ctx.mod_path(mod) / rel)
+
+
+def set_character_shirt_texture(ctx: GameContext, mod: str, char_id: str,
+                                image_path: str) -> str:
+    data = load_characters(ctx, mod)
+    entry = _find_character(data, char_id)
+    if entry is None:
+        raise ToolkitError(f"character '{char_id}' not found in {CHAR_MANIFEST_FILE}")
+    if entry.get("body") not in CUSTOM_BODIES:
+        body = "Cust_Man_00"
+        entry["body"] = body
+        entry.setdefault("shirt", "05")
+        entry.setdefault("shirt_asset", f"{body}_Shirt_05")
+        entry["prefix"] = entry.get("prefix") or _make_prefix(entry["id"], [])
+    written = _copy_character_assets(ctx, mod, entry, shirt_texture=image_path)
+    entry["shirt_texture"] = Path(image_path).name
+    save_characters(ctx, mod, data)
+    return written[2]
+
+
+def set_character_walkout_song(ctx: GameContext, mod: str, char_id: str,
+                               wav_path: str) -> str:
+    data = load_characters(ctx, mod)
+    entry = _find_character(data, char_id)
+    if entry is None:
+        raise ToolkitError(f"character '{char_id}' not found in {CHAR_MANIFEST_FILE}")
+    rel, _ = _store_walkout_song(ctx, mod, entry, wav_path)
+    entry["walkout_song"] = rel
+    save_characters(ctx, mod, data)
+    return rel
+
+
+def export_character_shirt(ctx: GameContext, mod: str, char_id: str, output: str,
+                           opaque: bool = False) -> tuple[str, str]:
+    """Export a character's current shirt diffuse texture as PNG (or raw DDS)."""
+    data = load_characters(ctx, mod)
+    entry = _find_character(data, char_id)
+    if entry is None:
+        raise ToolkitError(f"character '{char_id}' not found in {CHAR_MANIFEST_FILE}")
+    prefix = entry.get("prefix") or _make_prefix(entry["id"], [])
+    rel = f"Chars/{prefix}_Shirt_01.asrBE"
+    mod_file = ctx.mod_path(mod) / rel
+    if mod_file.is_file():
+        raw = mod_file.read_bytes()
+    else:
+        body = entry.get("body", "Cust_Man_00")
+        shirt_no = str(entry.get("shirt", "05")).zfill(2)
+        shirt_name = entry.get("shirt_asset") or f"{body}_Shirt_{shirt_no}"
+        raw = ctx.read_asset_raw(ctx.asset_rel(f"Chars/{shirt_name}.asrBE"))
+    ref = _find_shirt_diffuse(raw)
+    payload = bytes(raw[ref.data_offset:ref.data_offset + ref.data_size])
+    out = Path(output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if out.suffix.lower() == ".png":
+            w, h, rgba = texture.decode_dds_to_rgba(payload)
+            out.write_bytes(texture.encode_png_rgba(w, h, rgba, include_alpha=not opaque))
+        else:
+            out.write_bytes(payload)
+    except texture.TextureError as exc:
+        raise ToolkitError(f"cannot export shirt texture: {exc}") from exc
+    return str(out), ref.name

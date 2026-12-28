@@ -303,6 +303,77 @@ def cmd_song_setbreak(ctx: GameContext, args) -> int:
     return 0
 
 
+def cmd_character_list(ctx: GameContext, args) -> int:
+    entries = project.list_characters(ctx, args.mod)
+    if not entries:
+        print(f"No new characters in mod '{args.mod}' ({project.CHAR_MANIFEST_FILE} is empty/missing).")
+        return 0
+    for e in entries:
+        song = e.get("walkout_song") or "(none)"
+        texture = e.get("shirt_texture") or "(base)"
+        print(f"  {e.get('id')}: {e.get('first')} {e.get('last')} [{e.get('nickname','')}] "
+              f"body={e.get('body')} shirt={e.get('shirt')} shirt_tex={texture} walkout={song}")
+    return 0
+
+
+def cmd_character_add(ctx: GameContext, args) -> int:
+    data = project.load_characters(ctx, args.mod)
+    existing = project._find_character(data, args.id)
+    first = args.first if args.first is not None else (existing or {}).get("first")
+    last = args.last if args.last is not None else (existing or {}).get("last")
+    nickname = args.nickname if args.nickname is not None else (existing or {}).get("nickname", "")
+    if not first or not last:
+        raise ToolkitError("--first and --last are required for a new character")
+    body = args.body or (existing or {}).get("body", "Cust_Man_00")
+    shirt = args.shirt or (existing or {}).get("shirt", "05")
+    if args.shirt_texture:
+        print(f"encoding shirt texture {args.shirt_texture} ...", flush=True)
+    entry, written = project.add_character(
+        ctx, args.mod, args.id,
+        first=first, last=last, nickname=nickname,
+        body=body, shirt=shirt,
+        skin_asset=args.skin_asset, hair_asset=args.hair_asset,
+        eyeball_asset=args.eyeball_asset, glasses_asset=args.glasses_asset,
+        shirt_texture=args.shirt_texture or None,
+        walkout_song=args.walkout or None,
+        rank=args.rank if args.rank is not None else (existing or {}).get("rank", 50),
+        average=args.average if args.average is not None else (existing or {}).get("average", 90.0),
+        weight=args.weight if args.weight is not None else (existing or {}).get("weight", 24),
+        nationality=args.nationality if args.nationality is not None else (existing or {}).get("nationality", 0),
+        base_pro=args.base_pro or (existing or {}).get("base_pro", "Taylor"),
+    )
+    print(f"character '{entry['id']}' saved in mod '{args.mod}' "
+          f"(prefix {entry['prefix']}, body {entry['body']}, shirt {entry['shirt']})")
+    for rel in written:
+        print(f"  wrote {ctx.mod_path(args.mod) / rel}")
+    if entry.get("walkout_song"):
+        print(f"  walkout song: {entry['walkout_song']}")
+    if args.activate:
+        ctx.enable_mod(args.mod)
+        print(f"  enabled mod '{args.mod}'")
+    return 0
+
+
+def cmd_character_shirt(ctx: GameContext, args) -> int:
+    print(f"encoding shirt texture {args.image} ...", flush=True)
+    rel = project.set_character_shirt_texture(ctx, args.mod, args.id, args.image)
+    print(f"shirt texture for '{args.id}' in mod '{args.mod}' updated -> {rel}")
+    return 0
+
+
+def cmd_character_shirt_export(ctx: GameContext, args) -> int:
+    out, tex_name = project.export_character_shirt(
+        ctx, args.mod, args.id, args.output, opaque=args.opaque)
+    print(f"exported shirt texture {tex_name} for '{args.id}' -> {out}")
+    return 0
+
+
+def cmd_character_song(ctx: GameContext, args) -> int:
+    rel = project.set_character_walkout_song(ctx, args.mod, args.id, args.wav)
+    print(f"walkout song for '{args.id}' in mod '{args.mod}' set -> {rel}")
+    return 0
+
+
 def _ask(prompt: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
     try:
@@ -331,6 +402,7 @@ def cmd_wizard(ctx: GameContext, args) -> int:
         print("  5) Replace an FMV video")
         print("  6) Replace a walkout/streaming song with another existing XMA2 stream")
         print("  7) Set a custom between-sets song (PCM WAV)")
+        print("  8) Add / edit a new playable character (shirt texture + walkout song)")
         print("  0) Finish")
         choice = _ask("Choice", "0")
         if choice == "0":
@@ -385,6 +457,30 @@ def cmd_wizard(ctx: GameContext, args) -> int:
             if path:
                 rel, _ = project.set_set_break_song(ctx, name, path)
                 print("  saved", rel)
+        elif choice == "8":
+            cid = _ask("Character id (letters/digits, e.g. nova)")
+            if not cid:
+                continue
+            first = _ask("First name")
+            last = _ask("Last name")
+            nick = _ask("Nickname", "")
+            print("  body:", " ".join(project.CUSTOM_BODIES))
+            body = _ask("Body model", "Cust_Man_00")
+            shirt = _ask("Shirt variant 01..17", "05")
+            image = _ask("Custom shirt texture PNG/DDS (optional)")
+            wav = _ask("Walkout song PCM WAV (optional)")
+            try:
+                if image:
+                    print("  encoding shirt texture ...")
+                entry, written = project.add_character(
+                    ctx, name, cid, first=first, last=last, nickname=nick,
+                    body=body, shirt=shirt,
+                    shirt_texture=image or None, walkout_song=wav or None)
+                print(f"  saved character '{entry['id']}' ({entry['prefix']})")
+                for f in written:
+                    print("   wrote", f)
+            except ToolkitError as exc:
+                print("  error:", exc)
         else:
             print("  unknown choice")
     print(f"Done. Mod '{name}' is active; launch the game to test it.")
@@ -552,6 +648,57 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("mod")
     p.add_argument("wav")
     p.set_defaults(func=cmd_song_setbreak)
+
+    p = sub.add_parser("character-list", help="list new roster characters defined in a mod")
+    p.add_argument("mod")
+    p.set_defaults(func=cmd_character_list)
+
+    p = sub.add_parser("character-add", aliases=["new-character"],
+                       help="add or update a genuinely new playable roster character in a mod")
+    p.add_argument("mod")
+    p.add_argument("id", help="short character id (letters/digits/_-)")
+    p.add_argument("--first", help="first name (max 15 chars)")
+    p.add_argument("--last", help="last name (max 15 chars)")
+    p.add_argument("--nickname", default=None, help="nickname (max 23 chars)")
+    p.add_argument("--body", choices=project.CUSTOM_BODIES,
+                   help="base custom body model (default: Cust_Man_00)")
+    p.add_argument("--shirt", choices=project.SHIRT_VARIANTS,
+                   help="built-in custom shirt variant 01..17 (default: 05)")
+    p.add_argument("--skin-asset", help="skin asset name (e.g. Cust_Man_00_Skin_01)")
+    p.add_argument("--hair-asset", help="hair asset name (e.g. Hair_Male_00, Fem_Hair_01)")
+    p.add_argument("--eyeball-asset", help="eyeball asset name (e.g. Cust_Man_eyeball_01)")
+    p.add_argument("--glasses-asset", default=None, help="glasses asset name (empty = none)")
+    p.add_argument("--shirt-texture", metavar="IMAGE",
+                   help="PNG or matching DDS to replace the shirt diffuse texture")
+    p.add_argument("--walkout", metavar="WAV", help="walkout song PCM/float WAV")
+    p.add_argument("--rank", type=int, help="displayed rank (default 50)")
+    p.add_argument("--average", type=float, help="displayed 3-dart average (default 90.0)")
+    p.add_argument("--weight", type=int, help="displayed dart weight in grams (14..29, default 24)")
+    p.add_argument("--nationality", type=int, default=None,
+                   help="nationality index (0=England, 1=Holland...)")
+    p.add_argument("--base-pro", default=None, help="base pro stats template (default Taylor)")
+    p.add_argument("--no-activate", dest="activate", action="store_false", default=True)
+    p.set_defaults(func=cmd_character_add)
+
+    p = sub.add_parser("character-shirt", help="replace a new character's shirt texture")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("image", help="PNG or matching DXT1/DXT5 DDS image")
+    p.set_defaults(func=cmd_character_shirt)
+
+    p = sub.add_parser("character-shirt-export",
+                       help="export a new character's shirt diffuse texture as PNG/DDS")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("output", help="output .png (or .dds for the raw payload)")
+    p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
+    p.set_defaults(func=cmd_character_shirt_export)
+
+    p = sub.add_parser("character-song", help="set a new character's walkout song (PCM/float WAV)")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("wav")
+    p.set_defaults(func=cmd_character_song)
     return parser
 
 
