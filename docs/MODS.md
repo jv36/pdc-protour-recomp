@@ -51,8 +51,22 @@ files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/`
   `PDC_MOD_DIRS`; the runtime new-character hook reads `characters.json` from each active
   mod (and the mod's `Chars/`, `audio/` overlays are mounted by the normal VFS overlay).
   `characters.json` is written by `pdcmod character-add` / Mod Creator's **Characters** tab.
+  Besides names/stats it stores appearance fields: `skin_asset` (stock tone `Skin_01..03`),
+  `hair_asset` (`Hair_Male_00..16` / `Fem_Hair_01..15`), `eyeball_asset`
+  (`Cust_Man_eyeball_01..04` / `Cust_Fem_eyeball_01..04`) and, when custom face/arms
+  textures are present, `skin_head_texture`/`skin_arms_texture`. The runtime writes the
+  appearance index fields into the custom-style `dplr` appearance (body `+0`, skin `+4`,
+  shirt `+8`, branch `+12=0`, look bitfield `+16`: hair bits 23..27, eyeball bits 19..22).
+  Stock shirt and skin keys are redirected to the character's `<prefix>_Shirt_01` /
+  `<prefix>_Skin_01` archives (name lookup `sub_82329D58`, resource lookup `sub_8213DFF0`);
+  embedded model names inside the copied shirt/skin archives are rewritten to the prefix
+  name so the redirect resolves to the modded resource. Non-custom skin characters use their
+  stock tone directly; custom skin archives take a free stock `(body, skin)` slot (3 per body,
+  non-custom characters reserve their exact tone first). Characters without a free slot log
+  `no free skin slot ... custom skin texture skipped` and fall back to a stock tone.
 - Log line on startup: `mods: enabled '<name>' (<path>)` (plus
-  `mods: set-break song from ...`, `MOD CHAR: N new character definition(s) loaded`, ...).
+  `mods: set-break song from ...`, `MOD CHAR: N new character definition(s) loaded` with
+  body/skin/hair/eyes/shirt/skin slot per character, ...).
 
 All runtime overrides stay optional: with no `mods/` folder the game behaves like `main`.
 
@@ -122,10 +136,17 @@ same Xbox format if you need a prebuilt tool. Unpacked assets live in `.tools/un
   `FE_player_select*`, `FE_main_menu`, `FE_exhibitio*`), `main.guiBE`, `Hud.guiBE`, etc.
 - **Characters**: `Chars/<name>.asrBE` (models/textures; ~18-84 MB) and
   `Chars/<name>_Walkin.asrBE` (walkout animation chunks, e.g. `HCAN`
-  `PMR_WalkOn_Celebrate_01`). The game builds paths from the XEX format strings
-  `Chars\%s.%s`, `Chars\%s_Walkin.%s`, `Darts\%s.%s` (0x820f6818/24/38). `Darts/` holds
-  173 dart/board assets (`Phil_Taylor`, `Raymond_Van`, `Custom_Dart_01..30`, flights,
-  shafts, `Board_Trainer`).
+  `PMR_WalkOn_Celebrate_01`). In-game custom bodies are `Cust_Man_00..05` /
+  `Cust_Fem_00..01` (animation archive) with `_Shirt_01..17.asrBE` (torso mesh + outfit
+  diffuse, e.g. 1024x1024 DXT5) and `_Skin_01..03.asrBE` (head/arms mesh + separate
+  `*_head_*.tga` and `*_arms_*.tga` 1024x1024 DXT5 diffuses). Stock hair is
+  `Hair_Male_00..16` (`00` empty/bald) / `Fem_Hair_01..15`, eyeballs
+  `Cust_Man_eyeball_01..04` / `Cust_Fem_eyeball_01..04`; the custom appearance glasses table
+  is empty. Shirt/skin archives carry the model name in four places (RSCF model resource +
+  `HSKN`/`HMPT`/`HSBB`); `pdcmod` rewrites those in copied character archives. The game
+  builds paths from the XEX format strings `Chars\%s.%s`, `Chars\%s_Walkin.%s`,
+  `Darts\%s.%s` (0x820f6818/24/38). `Darts/` holds 173 dart/board assets (`Phil_Taylor`,
+  `Raymond_Van`, `Custom_Dart_01..30`, flights, shafts, `Board_Trainer`).
 - **Roster tables** (in `default.xex`): a 26-pointer name array at `0x826a54d0`
   (0x826a54d0..0x826a5534): 18 playable pros + 8 custom slots (`Cust_Fem_00..01`,
   `Cust_Man_00..05`), sorted alphabetically: A_Hamilton, A_Lewis, C_LLoyd, C_Osborne,
@@ -282,7 +303,7 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 |---|---|---|
 | Text / menu labels / dialogue text | Yes | Edit raw HTXT (keys hashed with `hash31`); keys and English text parsed (`Menu_En`: 1234 entries). |
 | Reskin/replace a character (model, textures, walk-in, darts, song) | Yes | Override `Chars/<slot>.asrBE`, `<slot>_Walkin.asrBE`, `Darts/<dart>.asrBE`, `Misc/Common.asrBE` name text, `Text/Menu` and DYMC/stream entries. Verified slot swap. |
-| Add a brand-new playable character | Yes (runtime roster hook + mod) | `pdcmod character-add MOD ID --first ... --last ... [--shirt-texture IMAGE] [--walkout WAV]` (or Mod Creator **Characters** tab) appends cloned `dplr` entries to the runtime roster before the 8 save custom slots, so they show in PlayerSelect and the online Personal Settings character list like default pros. Each uses one of the 8 in-game custom body models (`Cust_Man_00..05`, `Cust_Fem_00..01`), a stock shirt variant as mesh base (diffuse replaceable from PNG/DDS) and a unique 11-char prefix with `<prefix>.asrBE`, `<prefix>_Walkin.asrBE`, `<prefix>_Shirt_01.asrBE`. Walk-in music is a per-character PCM/float WAV mixed host-side. Online: both players need the same character mod installed. Verified offline and online. |
+| Add a brand-new playable character | Yes (runtime roster hook + mod) | `pdcmod character-add MOD ID --first ... --last ... [--body ...] [--skin 01..03] [--hair ...] [--eyeball 01..04] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--walkout WAV]` (or Mod Creator **Characters** tab) appends cloned `dplr` entries to the runtime roster before the 8 save custom slots, so they show in PlayerSelect and the online Personal Settings character list like default pros. Each uses one of the 8 in-game custom body models (`Cust_Man_00..05`, `Cust_Fem_00..01`), stock skin tone/hair/eyeball assets, a stock shirt variant as mesh base and a unique 11-char prefix with `<prefix>.asrBE`, `<prefix>_Walkin.asrBE`, `<prefix>_Shirt_01.asrBE` and optionally `<prefix>_Skin_01.asrBE`. Head/face and arms diffuses, shirt diffuse and walkout WAV are replaceable; model geometry is not editable (body/head/arms/shirt meshes are stock copies). Online: both players need the same character mod installed. Verified offline (including custom body appearance/skin textures/hair/eyeballs) and online (roster, shirt, walkout). |
 | New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
 | Updated dartboard | Yes | Replace the diffuse DDS (`board_eclipse_prolg.tga`) with a custom PNG/DDS; swap the three board textures between arenas/trainer; `dartboard-model` swaps the `Board_Pro` payload + `MARE` material entry + trainer textures. Bump/lighting maps stored as `XPR2` are not freely editable. Verified. |
 | Arena backdrop / dartboard surround textures | Yes | Replace same-size DDS DXT1/DXT5 RSCF textures inside `Envs/Env_XX.xbox360` (stage, walls, banners, `env_02/gr_env_02_dartsurround_01.tga`, etc.) via `texture-set`. Verified. |
@@ -321,13 +342,23 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
   was not tested and may hide it. It is client-side only (not synced online).
 - New roster characters are injected as ordinary `dplr` entries (`+121` category `100+k`) so
   the existing PlayerSelect/online character-list filters include them next to the pros.
-  Their body/walk-in/shirt archives are copies of the game's in-game custom body assets
-  written into the mod by the toolkit (no game data is redistributed by the project itself),
-  with an optional custom shirt diffuse and a host-mixed PCM walkout song. For online
-  matches both computers must have the same character mod installed (roster order and
-  archive keys must match); the launcher's Mods tab packs/installs it like any mod. Custom
-  body meshes and XPR2 maps are not supported; shirt PNGs must match the base diffuse size
-  (e.g. 1024x1024).
+  Their body/walk-in/shirt (and optional skin) archives are copies of the game's in-game
+  custom body assets written into the mod by the toolkit (no game data is redistributed by
+  the project itself), with embedded model names rewritten to `<prefix>_Shirt_01` /
+  `<prefix>_Skin_01`, optional custom shirt/face/arms diffuses and a host-mixed PCM walkout
+  song. Appearance editing means choosing one of the 8 stock body meshes plus skin tone,
+  stock hair style, stock eyeball asset and painting the face/head, arms and shirt diffuse
+  textures; arbitrary vertex/geometry sculpting or new face/body meshes are **not**
+  supported (the Asura RSCF model v3 format used here has no public converter yet — see the
+  Xentax Asura RSCF model notes/Asura.bt reference in `.tools`), and XPR2 normal/specular
+  maps are read-only. Glasses are not available for custom appearances. The stock
+  appearance tables hold only 3 skin tones per body, so custom-skin archives use those
+  lookup slots: at most 3 custom-skinned new characters per body can have custom face/arms
+  textures at once (other characters/saved custom slots may occupy tones; extras fall back
+  to stock with a warning). For online matches both computers must have the same character
+  mod installed (roster order, appearance and archive keys must match); the launcher's Mods
+  tab packs/installs it like any mod. Texture PNGs must match the base diffuse size (e.g.
+  1024x1024 for shirt/head/arms).
 
 ## Mod creator toolkit
 
@@ -338,6 +369,7 @@ python tools\pdcmod.py new my-mod
 python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
 python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
 python tools\pdcmod.py character-add my-mod nova --first Nova --last Storm --body Cust_Man_00 --shirt 05 --shirt-texture shirt.png --walkout walkout.wav
+python tools\pdcmod.py character-add my-mod littler --first Luke --last Littler --body Cust_Man_02 --skin 02 --hair 11 --eyeball 02 --face-texture face.png --arms-texture arms.png --shirt-texture shirt.png --walkout walkout.wav
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
 python tools\pdcmod.py dartboard-model my-mod 3 --source trainer
 python tools\pdcmod.py texture-set my-mod Envs/Env_03.xbox360 \graphics\board\board_eclipse_prolg.tga board.png
@@ -351,7 +383,8 @@ texture editors, mod zip pack/install and an interactive `wizard`; `launcher/PDC
 is a launcher-styled WPF UI over the same toolkit (including a **Textures** tab to browse
 and export existing textures as PNG editing guides, import replacements, swap the dartboard
 model/material and set the TV logo, and a **Characters** tab to add/edit new roster
-characters, import shirt textures and set walkout songs). Full command reference and limits:
+characters with body/skin/hair/eyeball choices, import/export face/head, arms and shirt
+textures and set walkout songs). Full command reference and limits:
 `docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)

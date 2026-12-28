@@ -44,21 +44,54 @@ python tools\pdcmod.py tv-logo my-mod logo.png
 New playable roster characters (real roster entries, not save-file custom slots):
 
 ```powershell
-# add a character using one of the 8 in-game custom body models
-python tools\pdcmod.py character-add my-mod nova --first Nova --last Storm --nickname "The Comet" `
-  --body Cust_Man_00 --shirt 05 --shirt-texture nova_shirt.png --walkout nova_walkout.wav --rank 7
+# add a character using one of the 8 in-game custom body models and stock appearance options
+python tools\pdcmod.py character-add my-mod littler --first Luke --last Littler --nickname "The Nuke" `
+  --body Cust_Man_02 --skin 02 --hair 11 --eyeball 02 `
+  --face-texture face_guide.png --arms-texture arms_guide.png `
+  --shirt 05 --shirt-texture shirt.png --walkout walkout.wav --rank 7
 python tools\pdcmod.py character-list my-mod
-# edit just the shirt texture / walkout song later
-python tools\pdcmod.py character-shirt my-mod nova new_shirt.png
-python tools\pdcmod.py character-shirt-export my-mod nova nova_shirt_guide.png --opaque
-python tools\pdcmod.py character-song my-mod nova new_walkout.wav
+# edit appearance textures later (head/face and arms are separate diffuse maps)
+python tools\pdcmod.py character-skin-export my-mod littler head littler_face_guide.png --opaque
+python tools\pdcmod.py character-skin-texture my-mod littler head littler_face.png
+python tools\pdcmod.py character-skin-texture my-mod littler arms littler_arms.png
+python tools\pdcmod.py character-shirt my-mod littler new_shirt.png
+python tools\pdcmod.py character-shirt-export my-mod littler shirt_guide.png --opaque
+python tools\pdcmod.py character-song my-mod littler new_walkout.wav
 ```
 
-`--shirt-texture` accepts a PNG (same size as the base shirt diffuse, e.g. 1024x1024) or
-a matching DXT1/DXT5 DDS; `--walkout` accepts any PCM (8/16-bit) or 32-bit float WAV (it
-is resampled to 48 kHz stereo at runtime). The toolkit copies the base body, walk-in and
-shirt archives from your own game files into `mods/<mod>/Chars/<prefix>*.asrBE` and stores
-`characters.json` in the mod folder.
+Appearance options and limits:
+
+- **Body**: `--body Cust_Man_00..05` or `Cust_Fem_00..01` picks one of the game's stock
+  custom body meshes (six male and two female body shapes). The toolkit copies the chosen
+  body's animation/walk-in and shirt archives (plus the skin archive when custom face/arms
+  textures are used); it does not sculpt or import new vertex geometry (see limits below).
+- **Skin tone**: `--skin 01..03` selects the stock skin diffuse (default `01`).
+- **Hair**: `--hair 00..16` for male bodies (`00` = bald, default) or `01..15` for female
+  bodies (default `Fem_Hair_01`); full asset names (`Hair_Male_11`, `Fem_Hair_03`) are also
+  accepted. Hair uses the stock hair meshes/textures.
+- **Eyeballs**: `--eyeball 01..04` selects one of the stock eyeball assets (default `01`).
+- **Face/head and arms textures**: `--face-texture IMAGE` and `--arms-texture IMAGE`
+  replace the head/face diffuse and arms diffuse inside `<prefix>_Skin_01.asrBE`. PNGs must
+  match the base diffuse dimensions (1024x1024 on stock bodies); matching DXT1/DXT5 DDS is
+  also accepted. Export the current diffuse as an editing-guide PNG with
+  `character-skin-export` (or raw `.dds`), paint it, then import with
+  `character-skin-texture` (one part at a time; the other part is preserved).
+- **Shirt**: `--shirt 01..17` picks the stock shirt/outfit variant; `--shirt-texture`
+  accepts a PNG or matching DXT1/DXT5 DDS for its diffuse.
+- **Walkout song**: `--walkout` accepts any PCM (8/16-bit) or 32-bit float WAV (resampled
+  to 48 kHz stereo at runtime).
+- **Glasses**: not supported for new characters (the in-game custom appearance table has no
+  glasses entries); `--glasses-asset` must be left empty.
+
+The toolkit copies the base body, walk-in, shirt and (when custom face/arms textures are
+used) skin archives from your own game files into `mods/<mod>/Chars/<prefix>*.asrBE` and
+stores `characters.json` in the mod folder. The embedded model names inside the copied
+shirt/skin archives are rewritten to `<prefix>_Shirt_01` / `<prefix>_Skin_01`, so several
+new characters can safely share the same body and shirt/skin variants. Updating unrelated
+fields preserves existing custom shirt/face/arms textures; changing the body model or skin
+tone clears the custom face/arms textures (the `_Skin_01` archive is removed so the new
+stock tone is used). Characters without custom face/arms textures do not need a skin archive
+and directly use their stock skin tone.
 
 To target the repository's own extracted assets (`C:\pdc-protour\assets` + `mods/`) for
 dev runs (`run.cmd`), pass `--game .` (or set `PDC_GAME_DIR`):
@@ -94,7 +127,7 @@ python tools\pdcmod.py wizard
 
 | Command | What it does |
 |---|---|
-| `wizard [--name NAME]` | Interactive mod creator menu (text, character swap, dartboard, arena, FMV, song, between-sets song, new playable character). |
+| `wizard [--name NAME]` | Interactive mod creator menu (text, character swap, dartboard, arena, FMV, song, between-sets song, new playable character with body/skin/hair/eyeballs/shirt/face/arms textures). |
 | `new NAME [--description ...] [--author ...] [--no-activate]` | Create `mods/NAME/mod.json`, enable at highest priority. |
 | `where` | Print the resolved game folder, assets folder, mods folder and `active.txt`. |
 | `mods` | Show active order (`active.txt`) and inactive mods. |
@@ -117,10 +150,12 @@ python tools\pdcmod.py wizard
 | `texture-get ASSET NAME OUT [--opaque]` | Export a texture resource. `OUT.dds` writes the raw payload (any format); `OUT.png` decodes DDS DXT1/DXT5 to a PNG (RGBA by default; `--opaque` writes visible RGB only, ignoring the alpha mask — best for editing guides). |
 | `texture-export-all ASSET OUT_DIR [FILTER] [--dds] [--opaque]` | Bulk-export every DDS DXT1/DXT5 texture in an asset as PNG files (mirroring the texture folder layout; `--dds` writes raw DDS). `--opaque` writes visible RGB guides; `FILTER` limits by name substring; XPR2/unsupported textures are skipped/reported. |
 | `texture-set MOD ASSET NAME IMAGE [--keep-alpha]` | Replace a texture resource in a mod from a PNG (8-bit non-interlaced RGB/RGBA) or DDS (DXT1/DXT5). The target must be a DDS texture with the same dimensions/format/mip count; `XPR2` maps are read-only. `--keep-alpha` copies the target's original DXT5 alpha blocks into the new texture (so opaque RGB guide PNGs keep wire/rim/gloss masks intact). Works on env files and `GUIMenu/Hud.guiBE` (scorebar). |
-| `character-add MOD ID --first FIRST --last LAST [--nickname ...]` (alias `new-character`) | Add or update a genuinely new playable roster character in a mod (`characters.json`). Options: `--body Cust_Man_00..05/Cust_Fem_00..01`, `--shirt 01..17`, `--shirt-texture IMAGE` (PNG or matching DXT1/DXT5 DDS), `--walkout WAV`, `--rank`, `--average`, `--weight 14..29`, `--nationality`, `--base-pro`, `--no-activate`. Copies the base body/walk-in/shirt archives to `Chars/<prefix>*.asrBE` (the shirt with the custom texture applied) and enables the mod unless `--no-activate`. Existing custom shirt textures are preserved when updating other fields. |
-| `character-list MOD` | List the new roster characters defined in a mod with body/shirt, shirt texture and walkout song. |
-| `character-shirt MOD ID IMAGE` | Replace a new character's shirt diffuse texture from a PNG (same size as the base diffuse, e.g. 1024x1024) or matching DXT1/DXT5 DDS; rebuilds `Chars/<prefix>_Shirt_01.asrBE`. |
+| `character-add MOD ID --first FIRST --last LAST [--nickname ...]` (alias `new-character`) | Add or update a genuinely new playable roster character in a mod (`characters.json`). Options: `--body Cust_Man_00..05/Cust_Fem_00..01`, `--skin 01..03` / `--skin-asset NAME`, `--hair 00..16` / `--hair-asset NAME`, `--eyeball 01..04` / `--eyeball-asset NAME`, `--shirt 01..17`, `--shirt-texture IMAGE`, `--face-texture IMAGE`, `--arms-texture IMAGE` (PNG or matching DXT1/DXT5 DDS), `--walkout WAV`, `--rank`, `--average`, `--weight 14..29`, `--nationality`, `--base-pro`, `--no-activate`. Glasses are not available for new characters (leave `--glasses-asset` empty). Copies the base body/walk-in/shirt archives and, when custom face/arms textures are present, the skin archive to `Chars/<prefix>*.asrBE`, rewriting embedded shirt/skin model names to the character's prefix. Existing custom textures are preserved on unrelated edits; changing body or skin tone clears custom face/arms textures and removes the stale skin archive. Enables the mod unless `--no-activate`. |
+| `character-list MOD` | List the new roster characters defined in a mod with body/skin/hair/eyeballs, shirt, shirt/face texture and walkout song. |
+| `character-shirt MOD ID IMAGE` | Replace a new character's shirt diffuse texture from a PNG (same size as the base diffuse, e.g. 1024x1024) or matching DXT1/DXT5 DDS; rebuilds `Chars/<prefix>_Shirt_01.asrBE` while keeping any custom skin archive. |
 | `character-shirt-export MOD ID OUT [--opaque]` | Export the character's current shirt diffuse as an editing-guide PNG (RGBA by default, `--opaque` drops alpha) or raw `.dds`. |
+| `character-skin-texture MOD ID {head\|arms} IMAGE` | Replace a new character's head/face (`head`) or arms (`arms`) diffuse texture from a PNG (same size as the base diffuse, typically 1024x1024) or matching DXT1/DXT5 DDS. Creates or updates `Chars/<prefix>_Skin_01.asrBE` and preserves the other skin part and existing shirt texture. |
+| `character-skin-export MOD ID {head\|arms} OUT [--opaque]` | Export the character's current head/face or arms diffuse as an editing-guide PNG (`--opaque` drops alpha) or raw `.dds`. Works whether or not a custom skin archive exists yet (uses the stock skin tone as the base). |
 | `character-song MOD ID WAV` | Copy a PCM/float WAV into the mod (`audio/char_<id>_walkout.wav`) as the character's walkout song; played on the host PCM mixer during their walk-in instead of the default walk-in track. |
 | `tv-logo MOD IMAGE` | Copy a PNG/JPG/BMP watermark into the mod (`tv_logo.<ext>`) and set `"tv_logo"` in `mod.json`; shown at top-right during walk-ons/matches (hidden in menus). |
 | `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
@@ -207,12 +242,16 @@ Tabs:
     keeps the original wire/rim/gloss mask. Uncheck it when you deliberately edited alpha.
 - **Characters** - manage new playable roster characters in the selected mod: choose an
   existing character or start a **New** one, set ID/names/nickname/body model/shirt variant/
-  rank/average/weight/nationality, and **Save character to mod** (`character-add`). The
-  shirt section **export current shirt PNG** (editing guide), chooses a PNG/DDS and imports
-  it as the character's custom shirt texture (`character-shirt`); the walkout section picks
-  a PCM/float WAV and sets the character's walkout song (`character-song`). New characters
-  are injected into the real `dplr` roster and appear in PlayerSelect and the online
-  personal-settings character list after the pros (before saved custom slots).
+  skin tone/hair style/eyeballs/rank/average/weight/nationality, and **Save character to
+  mod** (`character-add`). The **Face / skin texture (head & arms)** section selects
+  `Head (face)` or `Arms`, chooses a PNG/DDS, exports the current diffuse as a PNG editing
+  guide (`character-skin-export`) and imports it (`character-skin-texture`); choosing a
+  skin image before saving also passes it to `character-add` (`--face-texture` /
+  `--arms-texture`). The **Shirt texture** section exports the current shirt PNG, chooses a
+  PNG/DDS and imports it (`character-shirt`); the walkout section picks a PCM/float WAV and
+  sets the character's walkout song (`character-song`). New characters are injected into the
+  real `dplr` roster and appear in PlayerSelect and the online personal-settings character
+  list after the pros (before saved custom slots).
 - **Audio** - list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
   the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
@@ -275,9 +314,31 @@ reports errors from the toolkit in the footer.
     contains Rex/Nova and both clients load `ModNOVA0000*`, play the custom walkout WAV for
     Nova (`MOD CHAR: playing walkout song for Nova Storm`) and render her (striped shirt) in
     the walkout and gameplay. Saved custom character `probe` and default pros still render.
+  - Appearance follow-up (offline Exhibition, four new characters sharing `Cust_Man_02`):
+    `Luke Littler` (`skin 02`, `Hair_Male_11`, eyeball `02`, custom green head/face and blue
+    arms diffuse PNGs, blue/white checker shirt, 4 s walkout) renders in walkout and gameplay
+    with the custom face/arms, hair and eyeballs, and the scorebar shows `Littler`; the log
+    shows `skin_slot=v01 (custom skin)`, loaded `ModLITTLER0_Skin_01`, `Hair_Male_11` and
+    `Cust_Man_eyeball_02`. `Plain Three` (`skin 03`, `Hair_Male_00` bald, no custom skin
+    archive) renders the stock dark skin tone and bald head; the 4th character with a skin
+    archive logs `no free skin slot ... custom skin texture skipped (stock tone ...)` and
+    falls back to a stock tone without affecting the other characters. Older mods without a
+    skin archive (`Rex`/`Nova` JSON) still load and render.
+  - Toolkit e2e: custom archives contain 4 embedded occurrences of the rewritten
+    `<prefix>_Shirt_01`/`<prefix>_Skin_01` model name (RSCF model + HSKN/HMPT/HSBB); exported
+    head texture matches the painted test image within DXT5 compression (MAD ~2 vs ~59 for
+    the stock texture); unrelated edits preserve skin/shirt archive hashes, `character-shirt`
+    preserves the custom skin archive, `character-skin-texture` on one part preserves the
+    other, and changing skin tone removes the stale skin archive and clears face/arms
+    texture metadata.
 - Mod Creator **Characters** tab (built Release exe): side-by-side layout compiled clean;
   loads/saves characters through `character-add`/`character-shirt`/`character-song`
-  (UI automation verified — see `.tools` test logs).
+  (UI automation verified — see `.tools` test logs). Follow-up UI automation verified
+  `Body Cust_Man_02`, `Skin tone 02`, `Hair_Male_11`, `Eyeballs 02`, choosing a head PNG
+  before Save (`--face-texture` in `characters.json`), importing an arms PNG via **Import
+  skin texture** (both face/arms metadata preserved), exporting a head guide PNG
+  (543,071 bytes), importing/exporting the shirt texture (24,936-byte guide) and setting the
+  walkout WAV (`Walkout song set for 'ace' in 'uichars'.`).
 
 ## Limits / next iterations
 
@@ -289,15 +350,24 @@ reports errors from the toolkit in the footer.
   in `Text/Menu` and `GUIMenu/Front_End.guiBE`; darts are separate `Darts/*.asrBE` files.
   All can be overlaid manually or extended with new toolkit commands later.
 - New characters reuse one of the 8 in-game custom body models (`Cust_Man_00..05`,
-  `Cust_Fem_00..01`) and one of the 17 stock shirt variants as the mesh base. The shirt
-  diffuse is replaceable with a PNG of the same dimensions (typically 1024x1024; pure-Python
-  DXT5 encoder takes ~6 s) or a matching DXT1/DXT5 DDS; custom body meshes/other XPR2 maps
-  are not supported. Walkout songs accept PCM/float WAV (resampled to 48 kHz stereo in the
-  host mixer; no XMA2 needed). Online matches require **both** players to install the same
-  character mod (roster index/asset availability); the launcher's Mods tab can pack/install
-  it as a normal mod zip. Names are injected as real roster entries so every mode (and the
-  online character list) sees them just like the default pros; existing saves/characters
-  are untouched.
+  `Cust_Fem_00..01`), stock hair (`Hair_Male_00..16` / `Fem_Hair_01..15`), stock eyeballs
+  (`01..04`) and one of the 17 stock shirt variants as mesh bases. The shirt diffuse and the
+  head/face and arms skin diffuses are replaceable with PNGs of the same dimensions
+  (typically 1024x1024; pure-Python DXT5 encoding takes ~5-6 s per map) or matching
+  DXT1/DXT5 DDS; other XPR2 maps are not supported. **Body geometry is not editable**: the
+  body/head/arms meshes are copied from the stock custom bodies, so faces and physiques can
+  only be customized via the body model choice and face/arms textures — sculpting or
+  importing new vertex geometry would need an Asura RSCF model v3 converter (not
+  implemented). Glasses are not available for custom-style appearances. The stock skin
+  lookup tables have 3 tone slots per body model, so at most 3 custom-skinned new characters
+  per body can show custom head/arms textures at once (other characters using that body or
+  saved custom slots may occupy some tones; extras log a warning and fall back to an
+  available stock tone). Walkout songs accept PCM/float WAV (resampled to 48 kHz stereo in
+  the host mixer; no XMA2 needed). Online matches require **both** players to install the
+  same character mod (roster index/appearance/asset availability); the launcher's Mods tab
+  can pack/install it as a normal mod zip. Names are injected as real roster entries so
+  every mode (and the online character list) sees them just like the default pros; existing
+  saves/characters are untouched.
 - `dartboard-swap` targets `env_01..08` (not `Frontend.xbox360` yet); `arena-swap` does
   not rewrite tournament/venue text tables automatically.
 - `texture-get`/`texture-set` support DDS DXT1/DXT5 and 8-bit non-interlaced PNG only;
