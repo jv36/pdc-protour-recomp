@@ -5,6 +5,8 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using PDCLauncher.Core;
 using PDCModCreator;
@@ -35,6 +37,7 @@ public partial class MainWindow : Window
         Enumerable.Range(1, 15).Select(i => $"Fem_Hair_{i:00}").ToArray();
     private static readonly string[] CharacterEyeballs = { "01", "02", "03", "04" };
     private static readonly string[] CharacterSkinParts = { "Head (face)", "Arms" };
+    private static readonly string[] CharacterPreviewViews = { "Full body", "Head close-up" };
 
     private sealed class CharacterEntry
     {
@@ -162,6 +165,10 @@ public partial class MainWindow : Window
     private List<TextureItem> _allTextures = new();
     private readonly Dictionary<string, List<TextureItem>> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _songsLoaded;
+    private DispatcherTimer? _previewTimer;
+    private bool _previewBusy;
+    private bool _previewQueued;
+    private string? _previewOutputPath;
 
     public MainWindow()
     {
@@ -197,6 +204,7 @@ public partial class MainWindow : Window
         CharacterSkinBox.ItemsSource = CharacterSkins;
         CharacterEyeballBox.ItemsSource = CharacterEyeballs;
         CharacterSkinPartBox.ItemsSource = CharacterSkinParts;
+        CharacterPreviewViewBox.ItemsSource = CharacterPreviewViews;
 
         CharTargetBox.SelectedItem = "Taylor";
         CharSourceBox.SelectedItem = "A_Jenkins";
@@ -213,6 +221,7 @@ public partial class MainWindow : Window
         CharacterSkinBox.SelectedItem = "01";
         CharacterEyeballBox.SelectedItem = "01";
         CharacterSkinPartBox.SelectedIndex = 0;
+        CharacterPreviewViewBox.SelectedIndex = 0;
         PopulateHairItems("Hair_Male_00");
         ClearCharacterFields();
 
@@ -384,6 +393,13 @@ public partial class MainWindow : Window
         TexturesPanel.Visibility = _tab == CreatorTab.Textures ? Visibility.Visible : Visibility.Collapsed;
         CharactersPanel.Visibility = _tab == CreatorTab.Characters ? Visibility.Visible : Visibility.Collapsed;
         AudioPanel.Visibility = _tab == CreatorTab.Audio ? Visibility.Visible : Visibility.Collapsed;
+        var targetWidth = _tab == CreatorTab.Characters ? 1000 : 640;
+        if (Math.Abs(Width - targetWidth) > 0.5)
+        {
+            var centerX = Left + Width / 2.0;
+            Width = targetWidth;
+            Left = Math.Max(0, centerX - Width / 2.0);
+        }
         Height = _tab switch
         {
             CreatorTab.Text => 668,
@@ -430,6 +446,7 @@ public partial class MainWindow : Window
         _tab = CreatorTab.Characters;
         UpdateTabVisibility();
         LoadCharacters();
+        ScheduleCharacterPreview(80);
     }
 
     private async void AudioTab_Checked(object sender, RoutedEventArgs e)
@@ -1074,6 +1091,7 @@ public partial class MainWindow : Window
     {
         if (!IsLoaded || _initializing || _loadingCharacter) return;
         PopulateHairItems(CharacterHairBox?.SelectedItem as string);
+        ScheduleCharacterPreview();
     }
 
     private void ClearCharacterFiles()
@@ -1102,6 +1120,7 @@ public partial class MainWindow : Window
         PopulateHairItems("Hair_Male_00");
         CharacterInfoText.Text = "New character (not saved yet)";
         ClearCharacterFiles();
+        ScheduleCharacterPreview();
     }
 
     private void PopulateCharacterFields(CharacterEntry c)
@@ -1135,6 +1154,7 @@ public partial class MainWindow : Window
             $"Body {body} · skin {CharacterSkinBox.SelectedItem} · hair {hair} · eyes {CharacterEyeballBox.SelectedItem} · " +
             $"shirt {shirt} · face tex: {face} · arms tex: {arms} · shirt tex: {tex} · walkout: {song}";
         ClearCharacterFiles();
+        ScheduleCharacterPreview(40);
     }
 
     private void CharacterList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1240,6 +1260,7 @@ public partial class MainWindow : Window
         _selectedCharacterShirtFile = dlg.FileName;
         CharacterShirtFileText.Text = "Shirt image: " + Path.GetFileName(dlg.FileName);
         CharacterShirtFileText.ToolTip = dlg.FileName;
+        ScheduleCharacterPreview();
     }
 
     private async void ExportCharacterShirtButton_Click(object sender, RoutedEventArgs e)
@@ -1294,6 +1315,7 @@ public partial class MainWindow : Window
         _selectedCharacterSkinFile = dlg.FileName;
         CharacterSkinFileText.Text = "Skin image: " + Path.GetFileName(dlg.FileName);
         CharacterSkinFileText.ToolTip = dlg.FileName;
+        ScheduleCharacterPreview();
     }
 
     private async void ExportCharacterSkinButton_Click(object sender, RoutedEventArgs e)
@@ -1368,6 +1390,170 @@ public partial class MainWindow : Window
             SetStatus($"Walkout song set for '{id}' in '{_currentMod}'.");
         }
         else ShowToolResult(result, "");
+    }
+
+    // ------------------------------------------------------------------ character live preview
+    private string CharacterPreviewOutputPath => _previewOutputPath ??= Path.Combine(
+        Path.GetTempPath(), $"pdc_char_preview_{Environment.ProcessId}.png");
+
+    private void ScheduleCharacterPreview(int delayMs = 350)
+    {
+        if (!IsLoaded || _initializing || _tab != CreatorTab.Characters) return;
+        _previewTimer ??= CreatePreviewTimer();
+        _previewTimer.Stop();
+        _previewTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(20, delayMs));
+        _previewTimer.Start();
+    }
+
+    private DispatcherTimer CreatePreviewTimer()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            _ = RefreshCharacterPreviewAsync();
+        };
+        return timer;
+    }
+
+    private void CharacterPreviewOption_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || _initializing || _loadingCharacter) return;
+        ScheduleCharacterPreview();
+    }
+
+    private void CharacterPreviewAngleSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (CharacterPreviewAngleText != null)
+            CharacterPreviewAngleText.Text = $"View angle: {Math.Round(e.NewValue)}°";
+        if (!IsLoaded || _initializing) return;
+        ScheduleCharacterPreview();
+    }
+
+    private void CharacterPreviewViewButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } &&
+            double.TryParse(tag, NumberStyles.Float, CultureInfo.InvariantCulture, out var angle))
+        {
+            if (Math.Abs((CharacterPreviewAngleSlider?.Value ?? double.NaN) - angle) < 0.01)
+                ScheduleCharacterPreview();
+            else if (CharacterPreviewAngleSlider != null)
+                CharacterPreviewAngleSlider.Value = angle;
+        }
+    }
+
+    private void SetCharacterPreviewStatus(string? text, bool showOverlay, bool clearImage = false)
+    {
+        if (CharacterPreviewStatusText == null) return;
+        CharacterPreviewStatusText.Text = text ?? "";
+        CharacterPreviewStatusText.Visibility = showOverlay ? Visibility.Visible : Visibility.Collapsed;
+        if (clearImage && CharacterPreviewImage != null) CharacterPreviewImage.Source = null;
+    }
+
+    private List<string>? BuildCharacterPreviewArgs()
+    {
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir)) return null;
+        var body = CharacterBodyBox.SelectedItem as string ?? "Cust_Man_00";
+        var shirt = CharacterShirtBox.SelectedItem as string ?? "05";
+        var skin = CharacterSkinBox.SelectedItem as string ?? "01";
+        var female = body.StartsWith("Cust_Fem_", StringComparison.OrdinalIgnoreCase);
+        var hair = CharacterHairBox.SelectedItem as string ?? (female ? "Fem_Hair_01" : "Hair_Male_00");
+        var eyes = CharacterEyeballBox.SelectedItem as string ?? "01";
+        var eyePrefix = female ? "Cust_Fem_eyeball_" : "Cust_Man_eyeball_";
+        var view = CharacterPreviewViewBox.SelectedIndex == 1 ? "head" : "full";
+        var size = view == "head" ? "320x320" : "360x470";
+        var angle = CharacterPreviewAngleSlider?.Value ?? -20.0;
+        var mod = string.IsNullOrWhiteSpace(_currentMod) ? "-" : _currentMod!;
+        var args = new List<string>
+        {
+            "character-preview", mod, CharacterPreviewOutputPath,
+            "--body", body, "--skin", skin, "--hair", hair,
+            "--eyeball", eyePrefix + eyes, "--shirt", shirt,
+            "--angle", angle.ToString("0.##", CultureInfo.InvariantCulture),
+            "--view", view, "--size", size,
+        };
+        var id = CharacterIdBox.Text.Trim();
+        if (id.Length > 0 && mod != "-")
+        {
+            args.Add("--id"); args.Add(id);
+        }
+        if (!string.IsNullOrWhiteSpace(_selectedCharacterShirtFile) &&
+            File.Exists(_selectedCharacterShirtFile))
+        {
+            args.Add("--shirt-texture"); args.Add(_selectedCharacterShirtFile!);
+        }
+        if (!string.IsNullOrWhiteSpace(_selectedCharacterSkinFile) &&
+            File.Exists(_selectedCharacterSkinFile))
+        {
+            var flag = CharacterSkinPartBox.SelectedIndex == 1 ? "--arms-texture" : "--face-texture";
+            args.Add(flag); args.Add(_selectedCharacterSkinFile!);
+        }
+        return args;
+    }
+
+    private async Task RefreshCharacterPreviewAsync()
+    {
+        if (!IsLoaded || _tab != CreatorTab.Characters) return;
+        if (_runner == null || string.IsNullOrWhiteSpace(_gameDir))
+        {
+            SetCharacterPreviewStatus("Preview unavailable: game folder or Python toolkit is not configured.", true);
+            return;
+        }
+        if (_previewBusy)
+        {
+            _previewQueued = true;
+            return;
+        }
+        _previewBusy = true;
+        try
+        {
+            var attempts = 0;
+            do
+            {
+                _previewQueued = false;
+                var args = BuildCharacterPreviewArgs();
+                if (args == null) return;
+                var outPath = CharacterPreviewOutputPath;
+                try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+                if (CharacterPreviewImage.Source == null)
+                    SetCharacterPreviewStatus("Rendering preview…", true);
+                var result = await _runner.RunAsync(args.ToArray());
+                if (!IsLoaded) return;
+                if (!result.Ok)
+                {
+                    SetCharacterPreviewStatus("Preview failed: " + ShortMessage(result.Message), true, true);
+                    break;
+                }
+                if (!File.Exists(outPath))
+                {
+                    SetCharacterPreviewStatus("Preview failed: no image was produced.", true, true);
+                    break;
+                }
+                try
+                {
+                    var bytes = File.ReadAllBytes(outPath);
+                    using var ms = new MemoryStream(bytes);
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = ms;
+                    bmp.EndInit();
+                    bmp.Freeze();
+                    CharacterPreviewImage.Source = bmp;
+                    SetCharacterPreviewStatus(null, false);
+                }
+                catch (Exception ex)
+                {
+                    SetCharacterPreviewStatus("Preview failed to load: " + ex.Message, true, true);
+                }
+                attempts++;
+            } while (_previewQueued && attempts < 4);
+        }
+        finally
+        {
+            _previewBusy = false;
+        }
+        if (_previewQueued) ScheduleCharacterPreview(40);
     }
 
     // ------------------------------------------------------------------ audio tab

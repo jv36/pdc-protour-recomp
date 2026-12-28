@@ -40,7 +40,9 @@ For now, fully working:
   usable in every mode including online, reusing the in-game custom body assets with
   selectable body model/skin tone/hair/eyeballs, editable face/head, arms and shirt textures
   (PNG/DDS) and walkout WAV (`character-skin-texture`, `character-skin-export`,
-  `character-shirt`, `character-song`). Body meshes are stock copies (no vertex sculpting yet)
+  `character-shirt`, `character-song`), with a **live 3D preview** in the Mod Creator
+  Characters tab (full body/head close-up, rotate slider, previews pending texture files).
+  Body meshes are stock copies (no vertex sculpting yet)
 - built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
   automatically on set breaks offline and online, with mod/env overrides still supported)
 

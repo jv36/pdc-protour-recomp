@@ -370,6 +370,7 @@ python tools\pdcmod.py text-set my-mod S_EXHIBITION "Tournament Mode"
 python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
 python tools\pdcmod.py character-add my-mod nova --first Nova --last Storm --body Cust_Man_00 --shirt 05 --shirt-texture shirt.png --walkout walkout.wav
 python tools\pdcmod.py character-add my-mod littler --first Luke --last Littler --body Cust_Man_02 --skin 02 --hair 11 --eyeball 02 --face-texture face.png --arms-texture arms.png --shirt-texture shirt.png --walkout walkout.wav
+python tools\pdcmod.py character-preview my-mod littler_preview.png --id littler --view full --angle -22
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
 python tools\pdcmod.py dartboard-model my-mod 3 --source trainer
 python tools\pdcmod.py texture-set my-mod Envs/Env_03.xbox360 \graphics\board\board_eclipse_prolg.tga board.png
@@ -383,8 +384,11 @@ texture editors, mod zip pack/install and an interactive `wizard`; `launcher/PDC
 is a launcher-styled WPF UI over the same toolkit (including a **Textures** tab to browse
 and export existing textures as PNG editing guides, import replacements, swap the dartboard
 model/material and set the TV logo, and a **Characters** tab to add/edit new roster
-characters with body/skin/hair/eyeball choices, import/export face/head, arms and shirt
-textures and set walkout songs). Full command reference and limits:
+characters with body/skin/hair/eyeball choices, a live 3D **software preview** pane (full
+body or head close-up, rotate slider/buttons, updates as options or pending texture files
+change), import/export face/head, arms and shirt textures and set walkout songs). The same
+preview is available from the CLI as `pdcmod character-preview` (needs `numpy`; approximate
+lighting, opaque hair, no XPR2 normal maps). Full command reference and limits:
 `docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)

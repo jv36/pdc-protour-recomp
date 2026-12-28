@@ -156,6 +156,7 @@ python tools\pdcmod.py wizard
 | `character-shirt-export MOD ID OUT [--opaque]` | Export the character's current shirt diffuse as an editing-guide PNG (RGBA by default, `--opaque` drops alpha) or raw `.dds`. |
 | `character-skin-texture MOD ID {head\|arms} IMAGE` | Replace a new character's head/face (`head`) or arms (`arms`) diffuse texture from a PNG (same size as the base diffuse, typically 1024x1024) or matching DXT1/DXT5 DDS. Creates or updates `Chars/<prefix>_Skin_01.asrBE` and preserves the other skin part and existing shirt texture. |
 | `character-skin-export MOD ID {head\|arms} OUT [--opaque]` | Export the character's current head/face or arms diffuse as an editing-guide PNG (`--opaque` drops alpha) or raw `.dds`. Works whether or not a custom skin archive exists yet (uses the stock skin tone as the base). |
+| `character-preview MOD OUT [--id ID] [--body ...] [--skin ...] [--hair ...] [--eyeball ...] [--shirt ...] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--angle DEG] [--view full\|head] [--size WxH]` | Render a software-rendered PNG preview of the character appearance (transparent background, arms-down pose, directional shading). `MOD` may be `-` for stock assets only; `--id` loads an existing character's defaults and custom mod archives when body/skin/shirt still match; pending `--*-texture` images override before import. Default `--angle -22` (three-quarter view), `--view full` (360x470) or `head` close-up (320x320). Requires `numpy`; see limits below. |
 | `character-song MOD ID WAV` | Copy a PCM/float WAV into the mod (`audio/char_<id>_walkout.wav`) as the character's walkout song; played on the host PCM mixer during their walk-in instead of the default walk-in track. |
 | `tv-logo MOD IMAGE` | Copy a PNG/JPG/BMP watermark into the mod (`tv_logo.<ext>`) and set `"tv_logo"` in `mod.json`; shown at top-right during walk-ons/matches (hidden in menus). |
 | `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
@@ -243,15 +244,30 @@ Tabs:
 - **Characters** - manage new playable roster characters in the selected mod: choose an
   existing character or start a **New** one, set ID/names/nickname/body model/shirt variant/
   skin tone/hair style/eyeballs/rank/average/weight/nationality, and **Save character to
-  mod** (`character-add`). The **Face / skin texture (head & arms)** section selects
-  `Head (face)` or `Arms`, chooses a PNG/DDS, exports the current diffuse as a PNG editing
-  guide (`character-skin-export`) and imports it (`character-skin-texture`); choosing a
-  skin image before saving also passes it to `character-add` (`--face-texture` /
-  `--arms-texture`). The **Shirt texture** section exports the current shirt PNG, chooses a
-  PNG/DDS and imports it (`character-shirt`); the walkout section picks a PCM/float WAV and
-  sets the character's walkout song (`character-song`). New characters are injected into the
-  real `dplr` roster and appear in PlayerSelect and the online personal-settings character
-  list after the pros (before saved custom slots).
+  mod** (`character-add`). A **Live preview** pane on the right renders the current
+  appearance (3D software preview, see below) and refreshes automatically when body, skin,
+  hair, eyeballs, shirt, view or angle change, including pending PNG/DDS files
+  chosen for face/arms/shirt before importing. It offers **Full body** and **Head close-up**
+  views, an angle slider (-180°..180°) and Front/3/4/Side/Back buttons. The **Face / skin
+  texture (head & arms)** section selects `Head (face)` or `Arms`, chooses a PNG/DDS,
+  exports the current diffuse as a PNG editing guide (`character-skin-export`) and imports
+  it (`character-skin-texture`); choosing a skin image before saving also passes it to
+  `character-add` (`--face-texture` / `--arms-texture`). The **Shirt texture** section
+  exports the current shirt PNG, chooses a PNG/DDS and imports it (`character-shirt`); the
+  walkout section picks a PCM/float WAV and sets the character's walkout song
+  (`character-song`). New characters are injected into the real `dplr` roster and appear in
+  PlayerSelect and the online personal-settings character list after the pros (before saved
+  custom slots).
+  - The preview is a lightweight software renderer (`tools/pdc_toolkit/preview.py`,
+    `character-preview` command) that parses the game's RSCF v3 character meshes/textures
+    directly, poses the arms down, attaches hair/eyeballs with the stock skeleton/HMPT
+    helpers and applies the selected face/arms/shirt textures. It needs `numpy` and the
+    decompressed stock assets; the first preview using an asset may take a few seconds while
+    `mods/.cache/raw` is populated, subsequent updates are typically ~1-2 s.
+  - Preview approximations: hair is drawn opaque (game hair uses low-alpha strand masks),
+    eyelashes are omitted, XPR2 normal/specular maps and glasses are not shown, and lighting
+    differs from the final in-game walkout/stage lighting. It is meant for checking
+    body/skin/hair/eyeball/texture choices before testing in-game, not as a mesh editor.
 - **Audio** - list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
   the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
@@ -331,6 +347,15 @@ reports errors from the toolkit in the footer.
     preserves the custom skin archive, `character-skin-texture` on one part preserves the
     other, and changing skin tone removes the stale skin archive and clears face/arms
     texture metadata.
+- Live character preview (`character-preview` + Mod Creator **Characters** tab): CLI
+  rendered male and female stock/custom appearances (including a green-face/blue-arms/checker
+  Littler test and female `Cust_Fem_00` + `Fem_Hair_15` + shirt 01) to transparent PNG in
+  ~1-2 s once `mods/.cache/raw` is warm. UI automation verified the widened Characters tab
+  (1000x900) renders the selected character (custom face/arms/shirt archive), re-renders
+  when hair changes (`Hair_Male_11` -> `Hair_Male_03`), switches to **Head close-up**,
+  previews a pending arms PNG before importing, switches to a female body (hair list becomes
+  `Fem_Hair_01`) and re-renders for the **Back** angle button; the WPF image is loaded from
+  the fresh PNG bytes so repeated renders at the same temp path update correctly.
 - Mod Creator **Characters** tab (built Release exe): side-by-side layout compiled clean;
   loads/saves characters through `character-add`/`character-shirt`/`character-song`
   (UI automation verified — see `.tools` test logs). Follow-up UI automation verified
@@ -349,6 +374,11 @@ reports errors from the toolkit in the footer.
 - `character-swap` swaps the model + walk-in animation only. Names/trivia/portraits live
   in `Text/Menu` and `GUIMenu/Front_End.guiBE`; darts are separate `Darts/*.asrBE` files.
   All can be overlaid manually or extended with new toolkit commands later.
+- The live preview is a software approximation: `numpy` is required; the character is shown
+  in an arms-down pose with opaque hair, no eyelashes/glasses, no XPR2 normal/specular maps
+  and simpler lighting than the game. Use it for choosing appearance/texture combinations;
+  final walkout spacing/lighting can still differ slightly. The preview never writes to the
+  mod (only a temp PNG), so pending texture choices can be previewed before importing.
 - New characters reuse one of the 8 in-game custom body models (`Cust_Man_00..05`,
   `Cust_Fem_00..01`), stock hair (`Hair_Male_00..16` / `Fem_Hair_01..15`), stock eyeballs
   (`01..04`) and one of the 17 stock shirt variants as mesh bases. The shirt diffuse and the

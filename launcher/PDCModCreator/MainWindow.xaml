@@ -589,8 +589,13 @@
                 </StackPanel>
 
                 <!-- CHARACTERS TAB -->
-                <ScrollViewer x:Name="CharactersPanel" Visibility="Collapsed"
-                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid x:Name="CharactersPanel" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="14"/>
+                        <ColumnDefinition Width="312"/>
+                    </Grid.ColumnDefinitions>
+                    <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,0,6,0">
                         <TextBlock Text="Characters" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
                                    Margin="0,0,0,2"/>
@@ -653,7 +658,8 @@
                             </StackPanel>
                             <StackPanel Grid.Column="4">
                                 <TextBlock Text="Shirt" Style="{StaticResource SmallLabel}"/>
-                                <ComboBox x:Name="CharacterShirtBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                                <ComboBox x:Name="CharacterShirtBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"
+                                          SelectionChanged="CharacterPreviewOption_SelectionChanged"/>
                             </StackPanel>
                         </Grid>
                         <Grid Margin="0,0,0,6">
@@ -666,15 +672,18 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
                                 <TextBlock Text="Skin tone" Style="{StaticResource SmallLabel}"/>
-                                <ComboBox x:Name="CharacterSkinBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                                <ComboBox x:Name="CharacterSkinBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"
+                                          SelectionChanged="CharacterPreviewOption_SelectionChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2">
                                 <TextBlock Text="Hair style" Style="{StaticResource SmallLabel}"/>
-                                <ComboBox x:Name="CharacterHairBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                                <ComboBox x:Name="CharacterHairBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"
+                                          SelectionChanged="CharacterPreviewOption_SelectionChanged"/>
                             </StackPanel>
                             <StackPanel Grid.Column="4">
                                 <TextBlock Text="Eyeballs" Style="{StaticResource SmallLabel}"/>
-                                <ComboBox x:Name="CharacterEyeballBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                                <ComboBox x:Name="CharacterEyeballBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"
+                                          SelectionChanged="CharacterPreviewOption_SelectionChanged"/>
                             </StackPanel>
                         </Grid>
                         <Grid Margin="0,0,0,7">
@@ -724,7 +733,8 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
                                 <TextBlock Text="Part" Style="{StaticResource SmallLabel}"/>
-                                <ComboBox x:Name="CharacterSkinPartBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"/>
+                                <ComboBox x:Name="CharacterSkinPartBox" Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"
+                                          SelectionChanged="CharacterPreviewOption_SelectionChanged"/>
                             </StackPanel>
                             <Button Grid.Column="2" x:Name="ChooseCharacterSkinButton" Content="Choose PNG/DDS&#x2026;"
                                     Style="{StaticResource BaseButton}" Height="29" FontSize="11" VerticalAlignment="Bottom"
@@ -798,7 +808,60 @@
                         <TextBlock x:Name="CharacterWavFileText" Text="Walkout WAV: none selected" Foreground="#666666"
                                    FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="2,4,0,0"/>
                     </StackPanel>
-                </ScrollViewer>
+                    </ScrollViewer>
+
+                    <Border Grid.Column="2" Background="#F4F5F7" CornerRadius="12" Padding="12" VerticalAlignment="Stretch">
+                        <StackPanel>
+                            <TextBlock Text="Live preview" Style="{StaticResource SectionTitle}" Margin="0,0,0,2"/>
+                            <TextBlock Text="Updates as you change options or choose textures. Pending PNG/DDS picks are shown before importing."
+                                       Foreground="#555555" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                            <Border CornerRadius="10" Height="430" ClipToBounds="True">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#9DAEC1" Offset="0"/>
+                                        <GradientStop Color="#6B7B8D" Offset="0.55"/>
+                                        <GradientStop Color="#414C59" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <Grid>
+                                    <Image x:Name="CharacterPreviewImage" Stretch="Uniform" Margin="6"/>
+                                    <TextBlock x:Name="CharacterPreviewStatusText" Text="Rendering preview..."
+                                               Foreground="#FFFFFF" FontSize="11.5" TextWrapping="Wrap"
+                                               TextAlignment="Center" VerticalAlignment="Center"
+                                               HorizontalAlignment="Center" Margin="18"/>
+                                </Grid>
+                            </Border>
+                            <Grid Margin="0,10,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="View" Foreground="{StaticResource Ink}" FontSize="11.5"
+                                           VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <ComboBox Grid.Column="1" x:Name="CharacterPreviewViewBox"
+                                          Style="{StaticResource SettingCombo}" Height="27" FontSize="11.5"
+                                          SelectionChanged="CharacterPreviewOption_SelectionChanged"/>
+                            </Grid>
+                            <TextBlock x:Name="CharacterPreviewAngleText" Text="View angle: -22°"
+                                       Foreground="{StaticResource Ink}" FontSize="11.5" Margin="0,4,0,0"/>
+                            <Slider x:Name="CharacterPreviewAngleSlider" Minimum="-180" Maximum="180" Value="-20"
+                                    TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,2,0,6"
+                                    ValueChanged="CharacterPreviewAngleSlider_ValueChanged"/>
+                            <UniformGrid Columns="4" Margin="0,0,0,7">
+                                <Button Content="Front" Style="{StaticResource BaseButton}" Height="26" FontSize="10.5"
+                                        Margin="0,0,4,0" Click="CharacterPreviewViewButton_Click" Tag="0"/>
+                                <Button Content="3/4" Style="{StaticResource BaseButton}" Height="26" FontSize="10.5"
+                                        Margin="0,0,4,0" Click="CharacterPreviewViewButton_Click" Tag="-20"/>
+                                <Button Content="Side" Style="{StaticResource BaseButton}" Height="26" FontSize="10.5"
+                                        Margin="0,0,4,0" Click="CharacterPreviewViewButton_Click" Tag="-90"/>
+                                <Button Content="Back" Style="{StaticResource BaseButton}" Height="26" FontSize="10.5"
+                                        Click="CharacterPreviewViewButton_Click" Tag="180"/>
+                            </UniformGrid>
+                            <TextBlock Text="Preview uses the game's stock body, hair, eyeball, shirt and skin meshes with your selected textures; hair is drawn opaque and normal/specular maps are omitted. Final in-game lighting may differ slightly."
+                                       Foreground="#666666" FontSize="10" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </Grid>
         </Border>
 

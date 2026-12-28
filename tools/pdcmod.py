@@ -412,6 +412,84 @@ def cmd_character_skin_export(ctx: GameContext, args) -> int:
     return 0
 
 
+def _parse_preview_size(text: str | None) -> tuple[int, int] | None:
+    if not text:
+        return None
+    import re
+    m = re.fullmatch(r"(\d+)[xX](\d+)", text.strip())
+    if not m:
+        raise ToolkitError("--size must be WIDTHxHEIGHT, e.g. 360x470")
+    return int(m.group(1)), int(m.group(2))
+
+
+def cmd_character_preview(ctx: GameContext, args) -> int:
+    from pdc_toolkit import preview
+    mod = (args.mod or "").strip()
+    has_mod = bool(mod) and mod != "-"
+    existing = None
+    if has_mod and args.id:
+        try:
+            data = project.load_characters(ctx, mod)
+            existing = project._find_character(data, args.id)
+        except ToolkitError:
+            existing = None
+    existing = existing or {}
+    ex_body = existing.get("body")
+    body = args.body or ex_body or "Cust_Man_00"
+    if body not in project.CUSTOM_BODIES:
+        raise ToolkitError(f"unknown body model '{body}'")
+    same_body = bool(existing) and ex_body == body
+    if args.skin:
+        skin_asset = project._normalize_skin_asset(body, args.skin)
+    elif same_body:
+        skin_asset = project._normalize_skin_asset(body, existing.get("skin_asset"))
+    else:
+        skin_asset = project._normalize_skin_asset(body, None)
+    if args.hair:
+        hair_asset = project._normalize_hair_asset(body, args.hair)
+    elif same_body:
+        hair_asset = project._normalize_hair_asset(body, existing.get("hair_asset"))
+    else:
+        hair_asset = project._normalize_hair_asset(body, None)
+    if args.eyeball:
+        eyeball_asset = project._normalize_eyeball_asset(body, args.eyeball)
+    elif same_body:
+        eyeball_asset = project._normalize_eyeball_asset(body, existing.get("eyeball_asset"))
+    else:
+        eyeball_asset = project._normalize_eyeball_asset(body, None)
+    shirt = args.shirt or existing.get("shirt") or "05"
+    shirt = str(shirt).zfill(2)
+    if shirt not in project.SHIRT_VARIANTS:
+        raise ToolkitError(f"shirt variant must be 01..17, got {shirt!r}")
+    custom_skin = None
+    custom_shirt = None
+    if has_mod and existing and existing.get("prefix"):
+        prefix = existing["prefix"]
+        if same_body and project._normalize_skin_asset(
+                body, existing.get("skin_asset")) == skin_asset:
+            p = ctx.mod_path(mod) / "Chars" / f"{prefix}_Skin_01.asrBE"
+            if p.is_file():
+                custom_skin = str(p)
+        ex_shirt = str(existing.get("shirt", "05")).zfill(2)
+        if same_body and ex_shirt == shirt:
+            p = ctx.mod_path(mod) / "Chars" / f"{prefix}_Shirt_01.asrBE"
+            if p.is_file():
+                custom_shirt = str(p)
+    width, height, out = preview.render_character_preview(
+        ctx, args.output,
+        body=body, skin_asset=skin_asset, hair_asset=hair_asset,
+        eyeball_asset=eyeball_asset, shirt_variant=shirt,
+        face_image=args.face_texture or None,
+        arms_image=args.arms_texture or None,
+        shirt_image=args.shirt_texture or None,
+        custom_skin_archive=custom_skin, custom_shirt_archive=custom_shirt,
+        angle_deg=args.angle, view=args.view,
+        size=_parse_preview_size(args.size))
+    print(f"preview rendered for {body} / {skin_asset} / {hair_asset} / "
+          f"{eyeball_asset} / shirt {shirt} -> {out} ({width}x{height})")
+    return 0
+
+
 def cmd_character_song(ctx: GameContext, args) -> int:
     rel = project.set_character_walkout_song(ctx, args.mod, args.id, args.wav)
     print(f"walkout song for '{args.id}' in mod '{args.mod}' set -> {rel}")
@@ -772,6 +850,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("output", help="output .png (or .dds for the raw payload)")
     p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
     p.set_defaults(func=cmd_character_skin_export)
+
+    p = sub.add_parser("character-preview",
+                       help="render a PNG preview of a character appearance (3D software preview)")
+    p.add_argument("mod", help="mod name, or '-' to use stock assets only")
+    p.add_argument("output", help="output PNG path")
+    p.add_argument("--id", help="existing character id in MOD (defaults + custom archives)")
+    p.add_argument("--body", choices=project.CUSTOM_BODIES)
+    p.add_argument("--skin", help="skin tone 01..03 (or skin asset name)")
+    p.add_argument("--hair", help="hair style 00..16 male / 01..15 female (or hair asset name)")
+    p.add_argument("--eyeball", help="eyeball 01..04 (or eyeball asset name)")
+    p.add_argument("--shirt", choices=project.SHIRT_VARIANTS)
+    p.add_argument("--face-texture", metavar="IMAGE",
+                   help="pending PNG/DDS head/face texture to preview")
+    p.add_argument("--arms-texture", metavar="IMAGE",
+                   help="pending PNG/DDS arms texture to preview")
+    p.add_argument("--shirt-texture", metavar="IMAGE",
+                   help="pending PNG/DDS shirt texture to preview")
+    p.add_argument("--angle", type=float, default=-22.0,
+                   help="horizontal view angle in degrees (default -22)")
+    p.add_argument("--view", choices=["full", "head"], default="full",
+                   help="full-body or head close-up framing")
+    p.add_argument("--size", help="output size WIDTHxHEIGHT (default full 360x470, head 320x320)")
+    p.set_defaults(func=cmd_character_preview)
 
     p = sub.add_parser("character-song", help="set a new character's walkout song (PCM/float WAV)")
     p.add_argument("mod")
