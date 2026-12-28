@@ -41,8 +41,11 @@ For now, fully working:
   selectable body model/skin tone/hair/eyeballs, editable face/head, arms and shirt textures
   (PNG/DDS) and walkout WAV (`character-skin-texture`, `character-skin-export`,
   `character-shirt`, `character-song`), with a **live 3D preview** in the Mod Creator
-  Characters tab (full body/head close-up, rotate slider, previews pending texture files).
-  Body meshes are stock copies (no vertex sculpting yet)
+  Characters tab (full body/head close-up, rotate slider, previews pending texture files),
+  an embedded **shirt designer** (colors/tints, checker/stripes, shapes, text, logos, layers,
+  drag/resize/rotate with live preview) and auto/custom **Player-select portraits** (face on
+  the PlayerSelect big card and character squares; `character-portrait`). Body meshes are
+  stock copies (no vertex sculpting yet)
 - built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
   automatically on set breaks offline and online, with mod/env overrides still supported)
 

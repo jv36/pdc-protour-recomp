@@ -56,6 +56,8 @@ python tools\pdcmod.py character-skin-texture my-mod littler head littler_face.p
 python tools\pdcmod.py character-skin-texture my-mod littler arms littler_arms.png
 python tools\pdcmod.py character-shirt my-mod littler new_shirt.png
 python tools\pdcmod.py character-shirt-export my-mod littler shirt_guide.png --opaque
+python tools\pdcmod.py character-shirt-template shirt_base.png --body Cust_Man_02 --shirt 05
+python tools\pdcmod.py character-portrait my-mod littler
 python tools\pdcmod.py character-song my-mod littler new_walkout.wav
 ```
 
@@ -82,6 +84,20 @@ Appearance options and limits:
   to 48 kHz stereo at runtime).
 - **Glasses**: not supported for new characters (the in-game custom appearance table has no
   glasses entries); `--glasses-asset` must be left empty.
+- **Player-select portrait**: `character-portrait MOD ID [IMAGE]` puts a 256x256 head-and-
+  shoulders face on the PlayerSelect big card, the character selection squares and other
+  portrait spots (Results/InGame widgets use the same lookup). Without `IMAGE` it renders a
+  front-facing headshot from the character's current appearance via the software preview
+  (needs `numpy`); with `IMAGE` any PNG/JPG/DDS is center-cropped to 256x256. The toolkit
+  uses one of the 9 blank, unused cells in the stock `player_select_texture_nextgen.tga`
+  atlas (2048x1024, 8x4 256px cells), stores `portraits/<id>.png` + `portrait_cell` in
+  `characters.json`, and writes patched `GUIMenu/Front_End.guiBE`, `GUIMenu/InGame.guiBE`
+  and `GUIMenu/loader.guiBE` overlays (raw Asura copies, ~29 MB per mod, reused/updated for
+  more characters in the same mod). The runtime portrait hook (`sub_8232E6C0`) returns the
+  character's cell UVs for its `dplr` record. Limit: 9 portrait characters per mod (further
+  ones would need another cell), and if two different mods both patch the portrait atlas
+  only the higher-priority mod's atlas file is seen (characters from the lower mod can get
+  the wrong face cell), so keep multiple portrait characters in one mod.
 
 The toolkit copies the base body, walk-in, shirt and (when custom face/arms textures are
 used) skin archives from your own game files into `mods/<mod>/Chars/<prefix>*.asrBE` and
@@ -156,7 +172,9 @@ python tools\pdcmod.py wizard
 | `character-shirt-export MOD ID OUT [--opaque]` | Export the character's current shirt diffuse as an editing-guide PNG (RGBA by default, `--opaque` drops alpha) or raw `.dds`. |
 | `character-skin-texture MOD ID {head\|arms} IMAGE` | Replace a new character's head/face (`head`) or arms (`arms`) diffuse texture from a PNG (same size as the base diffuse, typically 1024x1024) or matching DXT1/DXT5 DDS. Creates or updates `Chars/<prefix>_Skin_01.asrBE` and preserves the other skin part and existing shirt texture. |
 | `character-skin-export MOD ID {head\|arms} OUT [--opaque]` | Export the character's current head/face or arms diffuse as an editing-guide PNG (`--opaque` drops alpha) or raw `.dds`. Works whether or not a custom skin archive exists yet (uses the stock skin tone as the base). |
-| `character-preview MOD OUT [--id ID] [--body ...] [--skin ...] [--hair ...] [--eyeball ...] [--shirt ...] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--angle DEG] [--view full\|head] [--size WxH]` | Render a software-rendered PNG preview of the character appearance (transparent background, arms-down pose, directional shading). `MOD` may be `-` for stock assets only; `--id` loads an existing character's defaults and custom mod archives when body/skin/shirt still match; pending `--*-texture` images override before import. Default `--angle -22` (three-quarter view), `--view full` (360x470) or `head` close-up (320x320). Requires `numpy`; see limits below. |
+| `character-preview MOD OUT [--id ID] [--body ...] [--skin ...] [--hair ...] [--eyeball ...] [--shirt ...] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--angle DEG] [--view full\|head\|portrait] [--size WxH]` | Render a software-rendered PNG preview of the character appearance (arms-down pose, directional shading). `MOD` may be `-` for stock assets only; `--id` loads an existing character's defaults and custom mod archives when body/skin/shirt still match; pending `--*-texture` images override before import. Default `--angle -22` (three-quarter view), `--view full` (360x470, transparent), `head` close-up (320x320, transparent) or `portrait` (256x256, opaque gray headshot like the stock player-select cells). Requires `numpy`; see limits below. |
+| `character-portrait MOD ID [IMAGE]` | Assign a PlayerSelect/Results portrait cell to a new character: omit `IMAGE` to auto-render a 256x256 headshot from its saved appearance, or pass a PNG/JPG/DDS to use as the portrait (center-cropped/resized). Updates `portraits/<id>.png`, `characters.json` (`portrait_cell`, `portrait_image`) and the three portrait-atlas GUI overlays in the mod. Max 9 portrait characters per mod. |
+| `character-shirt-template OUT [--body BODY] [--shirt NN] [--opaque]` | Export a stock shirt diffuse (`Cust_*_Shirt_*` texture) as a PNG editing guide or `.dds`; used by the embedded shirt designer as its base for new/unsaved characters. |
 | `character-song MOD ID WAV` | Copy a PCM/float WAV into the mod (`audio/char_<id>_walkout.wav`) as the character's walkout song; played on the host PCM mixer during their walk-in instead of the default walk-in track. |
 | `tv-logo MOD IMAGE` | Copy a PNG/JPG/BMP watermark into the mod (`tv_logo.<ext>`) and set `"tv_logo"` in `mod.json`; shown at top-right during walk-ons/matches (hidden in menus). |
 | `arena-swap MOD TARGET_ENV SOURCE_ENV [--loading-screen]` | Replace an arena env with another env's level; optionally copy matching `loadenvN.guiBE` too. |
@@ -248,7 +266,30 @@ Tabs:
   appearance (3D software preview, see below) and refreshes automatically when body, skin,
   hair, eyeballs, shirt, view or angle change, including pending PNG/DDS files
   chosen for face/arms/shirt before importing. It offers **Full body** and **Head close-up**
-  views, an angle slider (-180°..180°) and Front/3/4/Side/Back buttons. The **Face / skin
+  views, an angle slider (-180°..180°) and Front/3/4/Side/Back buttons.
+  - **Player-select portrait** section: shows the saved `portraits/<id>.png` thumbnail, has
+    **Refresh from appearance** (`character-portrait` without image) and **Choose PNG/JPG…**
+    (`character-portrait` with an image). **Auto-update portrait on save / texture import**
+    is checked by default, so saving the character or importing face/arms/shirt textures
+    automatically refreshes the portrait cell and GUI overlays (choosing a custom portrait
+    image unchecks it so later auto-updates do not overwrite it).
+  - **Embedded shirt designer**: **Open shirt designer** replaces the left form with an
+    interactive 1024x1024 shirt-texture editor while the live character preview stays on the
+    right and updates live. It loads the pending shirt PNG or the current mod/stock shirt
+    texture (`character-shirt-export` / `character-shirt-template`). Tools: **Base color**
+    (pick any color via the Windows color dialog, mode `Tint (multiply)` / `Colorize (keep
+    shading)` / `Replace (solid)`, strength slider, Apply, Reset base image), layers:
+    **Rectangle, Rounded, Ellipse, Triangle, Text** (content, font family, size, bold),
+    **Logo…** (PNG/JPG/BMP image), **Checker** and **Stripes** (two colors + pattern size).
+    Layers are edited by clicking/dragging on the canvas (move; drag the orange corner
+    handle to resize; text resizes its font), changing X/Y/W/H, rotation (-180°..180°),
+    opacity and colors; the layer list supports Up/Down/Copy/Delete/Clear. Edits update a
+    pending designer PNG and the live preview; **Import to mod** runs `character-shirt`
+    (and auto-updates the portrait if enabled), **Back to character** returns to the form
+    with the design kept as the pending shirt image so **Save character to mod** / **Import
+    shirt texture** can also persist it. Closing/reopening starts from the flattened
+    pending/current shirt texture (layer objects are not saved as a project file).
+  - The **Face / skin
   texture (head & arms)** section selects `Head (face)` or `Arms`, chooses a PNG/DDS,
   exports the current diffuse as a PNG editing guide (`character-skin-export`) and imports
   it (`character-skin-texture`); choosing a skin image before saving also passes it to
@@ -356,6 +397,24 @@ reports errors from the toolkit in the footer.
   previews a pending arms PNG before importing, switches to a female body (hair list becomes
   `Fem_Hair_01`) and re-renders for the **Back** angle button; the WPF image is loaded from
   the fresh PNG bytes so repeated renders at the same temp path update correctly.
+- Player-select portraits: `character-portrait` rewrites blank portrait-atlas cells in
+  `GUIMenu/Front_End.guiBE`, `InGame.guiBE` and `loader.guiBE` and the runtime detour on
+  `sub_8232E6C0` returns the assigned cell's UV rectangle for each new character's `dplr`
+  record. Verified with two characters (`Luke Littler` cell (0,0) and `Rafa Pego` cell
+  (6,1)) in offline Exhibition: the PlayerSelect big card and the selected character square
+  showed their generated faces (the stock silhouettes for unused custom slots stayed intact),
+  while the original pro portrait cells were unchanged. A portrait generated for `Luke`
+  after importing a custom shirt design then appeared automatically in PlayerSelect (checker
+  shirt visible in the portrait). Custom image upload path (`character-portrait ... IMAGE`)
+  was verified by CLI.
+- Embedded shirt designer: UI automation created a checker layer, ellipse, text `LUKE` and a
+  logo layer from `shirt_blue.png`, captured the embedded designer layout, verified the
+  pending `pdc_shirt_design_*.png`, imported it via `character-shirt`, and checked the
+  automatic portrait refresh. In-game the designed red/white checker shirt with the blue
+  logo patch rendered in Luke's walkout, and PlayerSelect displayed the updated portrait with
+  the designed shirt. Multi-layer resizing/rotation/color controls and selection handles
+  share the same drawing pipeline; `character-shirt-template` exported the stock shirt base
+  for new characters.
 - Mod Creator **Characters** tab (built Release exe): side-by-side layout compiled clean;
   loads/saves characters through `character-add`/`character-shirt`/`character-song`
   (UI automation verified — see `.tools` test logs). Follow-up UI automation verified
@@ -379,6 +438,18 @@ reports errors from the toolkit in the footer.
   and simpler lighting than the game. Use it for choosing appearance/texture combinations;
   final walkout spacing/lighting can still differ slightly. The preview never writes to the
   mod (only a temp PNG), so pending texture choices can be previewed before importing.
+- Auto-generated portraits use the same software preview (front view, gray background,
+  head-and-shoulders framing) and need `numpy`; uploaded portrait images do not. Only 9
+  blank cells exist in the stock PlayerSelect atlas (the 18 pro portraits and 3 custom
+  silhouettes are preserved), so a mod can portrait at most 9 new characters; multiple
+  mods that both patch the portrait atlas conflict (highest-priority mod's atlas wins), so
+  keep portrait characters in one mod. Portrait/GUI overlays add ~29 MB of raw assets to a
+  mod (compresses in mod zips).
+- The embedded shirt designer is a flattened 1024x1024 texture editor: base-color
+  operations modify pixels cumulatively (Reset base image restores the loaded base), layers
+  live while the designer panel is open, and closing/reopening starts again from the pending
+  or current shirt PNG (no project file / layer persistence). Stock shirt textures use a
+  low-alpha mask that is treated as opaque in the designer (designs export opaque RGBA).
 - New characters reuse one of the 8 in-game custom body models (`Cust_Man_00..05`,
   `Cust_Fem_00..01`), stock hair (`Hair_Male_00..16` / `Fem_Hair_01..15`), stock eyeballs
   (`01..04`) and one of the 17 stock shirt variants as mesh bases. The shirt diffuse and the

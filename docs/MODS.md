@@ -143,7 +143,15 @@ same Xbox format if you need a prebuilt tool. Unpacked assets live in `.tools/un
   `Hair_Male_00..16` (`00` empty/bald) / `Fem_Hair_01..15`, eyeballs
   `Cust_Man_eyeball_01..04` / `Cust_Fem_eyeball_01..04`; the custom appearance glasses table
   is empty. Shirt/skin archives carry the model name in four places (RSCF model resource +
-  `HSKN`/`HMPT`/`HSBB`); `pdcmod` rewrites those in copied character archives. The game
+  `HSKN`/`HMPT`/`HSBB`); `pdcmod` rewrites those in copied character archives.
+  PlayerSelect/Results portraits use `GUIMenu/Front_End.guiBE` (also embedded in
+  `InGame.guiBE` and `loader.guiBE`) texture
+  `\graphics\2010_menus\player_select\player_select_texture_nextgen.tga` (2048x1024 DXT1,
+  8x4 grid of 256px cells). The 18 stock pros + 3 custom silhouettes occupy 21 cells; the
+  portrait table at `0x8207b0c8` maps the `dplr` category byte (`+121`) to cell coordinates
+  via `sub_8232E6C0`, and 9 blank cells are unused. `pdcmod character-portrait` puts new
+  character headshots into those blank cells and the runtime hook on `sub_8232E6C0` returns
+  the assigned cell UVs for new characters. The game
   builds paths from the XEX format strings `Chars\%s.%s`, `Chars\%s_Walkin.%s`,
   `Darts\%s.%s` (0x820f6818/24/38). `Darts/` holds 173 dart/board assets (`Phil_Taylor`,
   `Raymond_Van`, `Custom_Dart_01..30`, flights, shafts, `Board_Trainer`).
@@ -303,7 +311,7 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 |---|---|---|
 | Text / menu labels / dialogue text | Yes | Edit raw HTXT (keys hashed with `hash31`); keys and English text parsed (`Menu_En`: 1234 entries). |
 | Reskin/replace a character (model, textures, walk-in, darts, song) | Yes | Override `Chars/<slot>.asrBE`, `<slot>_Walkin.asrBE`, `Darts/<dart>.asrBE`, `Misc/Common.asrBE` name text, `Text/Menu` and DYMC/stream entries. Verified slot swap. |
-| Add a brand-new playable character | Yes (runtime roster hook + mod) | `pdcmod character-add MOD ID --first ... --last ... [--body ...] [--skin 01..03] [--hair ...] [--eyeball 01..04] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--walkout WAV]` (or Mod Creator **Characters** tab) appends cloned `dplr` entries to the runtime roster before the 8 save custom slots, so they show in PlayerSelect and the online Personal Settings character list like default pros. Each uses one of the 8 in-game custom body models (`Cust_Man_00..05`, `Cust_Fem_00..01`), stock skin tone/hair/eyeball assets, a stock shirt variant as mesh base and a unique 11-char prefix with `<prefix>.asrBE`, `<prefix>_Walkin.asrBE`, `<prefix>_Shirt_01.asrBE` and optionally `<prefix>_Skin_01.asrBE`. Head/face and arms diffuses, shirt diffuse and walkout WAV are replaceable; model geometry is not editable (body/head/arms/shirt meshes are stock copies). Online: both players need the same character mod installed. Verified offline (including custom body appearance/skin textures/hair/eyeballs) and online (roster, shirt, walkout). |
+| Add a brand-new playable character | Yes (runtime roster hook + mod) | `pdcmod character-add MOD ID --first ... --last ... [--body ...] [--skin 01..03] [--hair ...] [--eyeball 01..04] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--walkout WAV]` (or Mod Creator **Characters** tab) appends cloned `dplr` entries to the runtime roster before the 8 save custom slots, so they show in PlayerSelect and the online Personal Settings character list like default pros. Each uses one of the 8 in-game custom body models (`Cust_Man_00..05`, `Cust_Fem_00..01`), stock skin tone/hair/eyeball assets, a stock shirt variant as mesh base and a unique 11-char prefix with `<prefix>.asrBE`, `<prefix>_Walkin.asrBE`, `<prefix>_Shirt_01.asrBE` and optionally `<prefix>_Skin_01.asrBE`. Head/face and arms diffuses, shirt diffuse and walkout WAV are replaceable; model geometry is not editable (body/head/arms/shirt meshes are stock copies). **Player-select portraits:** `pdcmod character-portrait MOD ID [IMAGE]` (or the Mod Creator portrait section; auto-updates on save/texture import) embeds a generated headshot/custom image into blank PlayerSelect atlas cells and the runtime redirects the portrait UVs, so the big card and character squares show the character's face (up to 9 portrait characters per mod). **Shirt designer:** the Mod Creator has an embedded 1024x1024 shirt texture editor (base tint/colorize/replace, checker/stripes, rectangles/rounded/ellipse/triangle shapes, text, logo images, drag/resize/rotate/opacity, layers) with live character preview/import. Online: both players need the same character mod installed. Verified offline (including custom body appearance/skin textures/hair/eyeballs, portraits and designed shirts) and online (roster, shirt, walkout). |
 | New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
 | Updated dartboard | Yes | Replace the diffuse DDS (`board_eclipse_prolg.tga`) with a custom PNG/DDS; swap the three board textures between arenas/trainer; `dartboard-model` swaps the `Board_Pro` payload + `MARE` material entry + trainer textures. Bump/lighting maps stored as `XPR2` are not freely editable. Verified. |
 | Arena backdrop / dartboard surround textures | Yes | Replace same-size DDS DXT1/DXT5 RSCF textures inside `Envs/Env_XX.xbox360` (stage, walls, banners, `env_02/gr_env_02_dartsurround_01.tga`, etc.) via `texture-set`. Verified. |
@@ -355,10 +363,18 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
   appearance tables hold only 3 skin tones per body, so custom-skin archives use those
   lookup slots: at most 3 custom-skinned new characters per body can have custom face/arms
   textures at once (other characters/saved custom slots may occupy tones; extras fall back
-  to stock with a warning). For online matches both computers must have the same character
-  mod installed (roster order, appearance and archive keys must match); the launcher's Mods
-  tab packs/installs it like any mod. Texture PNGs must match the base diffuse size (e.g.
-  1024x1024 for shirt/head/arms).
+  to stock with a warning). Portraits patch 9 blank 256x256 cells in the shared PlayerSelect
+  atlas and make the mod overlays for `GUIMenu/Front_End.guiBE`, `InGame.guiBE` and
+  `loader.guiBE` (~29 MB raw, compresses in mod zips); at most 9 new characters per mod can
+  have a portrait, and multiple mods that both patch the atlas conflict (highest-priority
+  mod's atlas wins), so keep portrait characters in one mod. Auto portrait generation and
+  live preview need `numpy` (custom portrait images do not). The embedded shirt designer
+  edits a flattened 1024x1024 diffuse with layers held while the panel is open (no project
+  file/layer persistence across close/reopen; use Reset base image to undo base color
+  edits). For online matches both computers must have the same character
+  mod installed (roster order, appearance, portraits and archive keys must match); the
+  launcher's Mods tab packs/installs it like any mod. Texture PNGs must match the base
+  diffuse size (e.g. 1024x1024 for shirt/head/arms).
 
 ## Mod creator toolkit
 
@@ -371,6 +387,8 @@ python tools\pdcmod.py character-swap my-mod Taylor C_LLoyd
 python tools\pdcmod.py character-add my-mod nova --first Nova --last Storm --body Cust_Man_00 --shirt 05 --shirt-texture shirt.png --walkout walkout.wav
 python tools\pdcmod.py character-add my-mod littler --first Luke --last Littler --body Cust_Man_02 --skin 02 --hair 11 --eyeball 02 --face-texture face.png --arms-texture arms.png --shirt-texture shirt.png --walkout walkout.wav
 python tools\pdcmod.py character-preview my-mod littler_preview.png --id littler --view full --angle -22
+python tools\pdcmod.py character-portrait my-mod littler
+python tools\pdcmod.py character-shirt-template shirt_base.png --body Cust_Man_02 --shirt 05
 python tools\pdcmod.py dartboard-swap my-mod 3 --source trainer
 python tools\pdcmod.py dartboard-model my-mod 3 --source trainer
 python tools\pdcmod.py texture-set my-mod Envs/Env_03.xbox360 \graphics\board\board_eclipse_prolg.tga board.png
@@ -386,10 +404,12 @@ and export existing textures as PNG editing guides, import replacements, swap th
 model/material and set the TV logo, and a **Characters** tab to add/edit new roster
 characters with body/skin/hair/eyeball choices, a live 3D **software preview** pane (full
 body or head close-up, rotate slider/buttons, updates as options or pending texture files
-change), import/export face/head, arms and shirt textures and set walkout songs). The same
-preview is available from the CLI as `pdcmod character-preview` (needs `numpy`; approximate
-lighting, opaque hair, no XPR2 normal maps). Full command reference and limits:
-`docs/MODS_TOOLKIT.md`.
+change), a **Player-select portrait** section (auto-generated headshot or custom image),
+an embedded **Shirt designer** (base color tint/colorize/replace, checker/stripes, shapes,
+text, logo images, drag/resize/rotate, layers with live preview), import/export face/head,
+arms and shirt textures and set walkout songs). The same preview is available from the CLI
+as `pdcmod character-preview` (needs `numpy`; approximate lighting, opaque hair, no XPR2
+normal maps). Full command reference and limits: `docs/MODS_TOOLKIT.md`.
 
 ## Local tooling (gitignored)
 
