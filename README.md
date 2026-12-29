@@ -35,6 +35,17 @@ For now, fully working:
   (browse/export existing textures as opaque PNG guides, bulk PNG export, import PNG/DDS with
   optional DXT5 alpha-mask preservation, dartboard model/material swap) plus a client-side
   top-right **TV channel logo** overlay (`"tv_logo"` in `mod.json`) shown during matches
+- new playable roster characters: Mod Creator **Characters** tab / `pdcmod character-add`
+  injects genuinely new roster entries (real `dplr` entries, not in-game-creator save slots)
+  usable in every mode including online, reusing the in-game custom body assets with
+  selectable body model/skin tone/hair/eyeballs, editable face/head, arms and shirt textures
+  (PNG/DDS) and walkout WAV (`character-skin-texture`, `character-skin-export`,
+  `character-shirt`, `character-song`), with a **live 3D preview** in the Mod Creator
+  Characters tab (full body/head close-up, rotate slider, previews pending texture files),
+  an embedded **shirt designer** (colors/tints, checker/stripes, shapes, text, logos, layers,
+  drag/resize/rotate with live preview) and auto/custom **Player-select portraits** (face on
+  the PlayerSelect big card and character squares; `character-portrait`). Body meshes are
+  stock copies (no vertex sculpting yet)
 - built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
   automatically on set breaks offline and online, with mod/env overrides still supported)
 
@@ -203,8 +214,8 @@ Real Xbox controllers also work through the SDL3 and XInput HID drivers.
 
 ## Launcher, online play and release package
 
-The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.2-win64.zip`,
-~127 MB). It contains **no game data**: `PDCLauncher.exe`, `PDCModCreator.exe`, the recompiled
+The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.3-win64.zip`,
+~138 MB). It contains **no game data**: `PDCLauncher.exe`, `PDCModCreator.exe`, the recompiled
 game runtime (`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs + `extract-xiso`), the bundled
 `payload\chasethesun.wav` between-sets track and the mod toolkit under `tools\`. You still
 need your own Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.

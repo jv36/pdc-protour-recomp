@@ -303,6 +303,216 @@ def cmd_song_setbreak(ctx: GameContext, args) -> int:
     return 0
 
 
+def cmd_character_list(ctx: GameContext, args) -> int:
+    entries = project.list_characters(ctx, args.mod)
+    if not entries:
+        print(f"No new characters in mod '{args.mod}' ({project.CHAR_MANIFEST_FILE} is empty/missing).")
+        return 0
+    for e in entries:
+        song = e.get("walkout_song") or "(none)"
+        texture = e.get("shirt_texture") or "(base)"
+        head_tex = e.get("skin_head_texture") or "(base)"
+        arms_tex = e.get("skin_arms_texture") or "(base)"
+        face = e.get("hair_asset") or "(default)"
+        eyes = e.get("eyeball_asset") or "(default)"
+        print(f"  {e.get('id')}: {e.get('first')} {e.get('last')} [{e.get('nickname','')}] "
+              f"body={e.get('body')} skin={e.get('skin_asset','-')} hair={face} eyes={eyes} "
+              f"shirt={e.get('shirt')} shirt_tex={texture} face_tex={head_tex} "
+              f"arms_tex={arms_tex} walkout={song}")
+    return 0
+
+
+def cmd_character_add(ctx: GameContext, args) -> int:
+    data = project.load_characters(ctx, args.mod)
+    existing = project._find_character(data, args.id)
+    ex = existing or {}
+    first = args.first if args.first is not None else ex.get("first")
+    last = args.last if args.last is not None else ex.get("last")
+    nickname = args.nickname if args.nickname is not None else ex.get("nickname", "")
+    if not first or not last:
+        raise ToolkitError("--first and --last are required for a new character")
+    body = args.body or ex.get("body", "Cust_Man_00")
+    shirt = args.shirt or ex.get("shirt", "05")
+    same_body = bool(existing) and ex.get("body") == body
+    skin_arg = args.skin_asset or args.skin
+    if skin_arg is None and same_body:
+        skin_arg = ex.get("skin_asset")
+    hair_arg = args.hair_asset or args.hair
+    if hair_arg is None and same_body:
+        hair_arg = ex.get("hair_asset")
+    eyeball_arg = args.eyeball_asset or args.eyeball
+    if eyeball_arg is None and same_body:
+        eyeball_arg = ex.get("eyeball_asset")
+    glasses_arg = args.glasses_asset
+    if glasses_arg is None and same_body:
+        glasses_arg = ex.get("glasses_asset", "")
+    encoding = []
+    if args.shirt_texture:
+        encoding.append("shirt")
+    if args.face_texture:
+        encoding.append("face")
+    if args.arms_texture:
+        encoding.append("arms")
+    if encoding:
+        print("encoding " + ", ".join(encoding) + " texture(s) ...", flush=True)
+    entry, written = project.add_character(
+        ctx, args.mod, args.id,
+        first=first, last=last, nickname=nickname,
+        body=body, shirt=shirt,
+        skin_asset=skin_arg, hair_asset=hair_arg,
+        eyeball_asset=eyeball_arg, glasses_asset=glasses_arg,
+        shirt_texture=args.shirt_texture or None,
+        skin_head_texture=args.face_texture or None,
+        skin_arms_texture=args.arms_texture or None,
+        walkout_song=args.walkout or None,
+        rank=args.rank if args.rank is not None else ex.get("rank", 50),
+        average=args.average if args.average is not None else ex.get("average", 90.0),
+        weight=args.weight if args.weight is not None else ex.get("weight", 24),
+        nationality=args.nationality if args.nationality is not None else ex.get("nationality", 0),
+        base_pro=args.base_pro or ex.get("base_pro", "Taylor"),
+    )
+    print(f"character '{entry['id']}' saved in mod '{args.mod}' "
+          f"(prefix {entry['prefix']}, body {entry['body']}, skin {entry.get('skin_asset')}, "
+          f"hair {entry.get('hair_asset')}, eyes {entry.get('eyeball_asset')}, shirt {entry['shirt']})")
+    for rel in written:
+        print(f"  wrote {ctx.mod_path(args.mod) / rel}")
+    if entry.get("walkout_song"):
+        print(f"  walkout song: {entry['walkout_song']}")
+    if args.activate:
+        ctx.enable_mod(args.mod)
+        print(f"  enabled mod '{args.mod}'")
+    return 0
+
+
+def cmd_character_shirt(ctx: GameContext, args) -> int:
+    print(f"encoding shirt texture {args.image} ...", flush=True)
+    rel = project.set_character_shirt_texture(ctx, args.mod, args.id, args.image)
+    print(f"shirt texture for '{args.id}' in mod '{args.mod}' updated -> {rel}")
+    return 0
+
+
+def cmd_character_shirt_export(ctx: GameContext, args) -> int:
+    out, tex_name = project.export_character_shirt(
+        ctx, args.mod, args.id, args.output, opaque=args.opaque)
+    print(f"exported shirt texture {tex_name} for '{args.id}' -> {out}")
+    return 0
+
+
+def cmd_character_skin_texture(ctx: GameContext, args) -> int:
+    print(f"encoding {args.part} skin texture {args.image} ...", flush=True)
+    rel = project.set_character_skin_texture(ctx, args.mod, args.id, args.part, args.image)
+    print(f"{args.part} skin texture for '{args.id}' in mod '{args.mod}' updated -> {rel}")
+    return 0
+
+
+def cmd_character_skin_export(ctx: GameContext, args) -> int:
+    out, tex_name = project.export_character_skin(
+        ctx, args.mod, args.id, args.part, args.output, opaque=args.opaque)
+    print(f"exported {args.part} skin texture {tex_name} for '{args.id}' -> {out}")
+    return 0
+
+
+def _parse_preview_size(text: str | None) -> tuple[int, int] | None:
+    if not text:
+        return None
+    import re
+    m = re.fullmatch(r"(\d+)[xX](\d+)", text.strip())
+    if not m:
+        raise ToolkitError("--size must be WIDTHxHEIGHT, e.g. 360x470")
+    return int(m.group(1)), int(m.group(2))
+
+
+def cmd_character_preview(ctx: GameContext, args) -> int:
+    from pdc_toolkit import preview
+    mod = (args.mod or "").strip()
+    has_mod = bool(mod) and mod != "-"
+    existing = None
+    if has_mod and args.id:
+        try:
+            data = project.load_characters(ctx, mod)
+            existing = project._find_character(data, args.id)
+        except ToolkitError:
+            existing = None
+    existing = existing or {}
+    ex_body = existing.get("body")
+    body = args.body or ex_body or "Cust_Man_00"
+    if body not in project.CUSTOM_BODIES:
+        raise ToolkitError(f"unknown body model '{body}'")
+    same_body = bool(existing) and ex_body == body
+    if args.skin:
+        skin_asset = project._normalize_skin_asset(body, args.skin)
+    elif same_body:
+        skin_asset = project._normalize_skin_asset(body, existing.get("skin_asset"))
+    else:
+        skin_asset = project._normalize_skin_asset(body, None)
+    if args.hair:
+        hair_asset = project._normalize_hair_asset(body, args.hair)
+    elif same_body:
+        hair_asset = project._normalize_hair_asset(body, existing.get("hair_asset"))
+    else:
+        hair_asset = project._normalize_hair_asset(body, None)
+    if args.eyeball:
+        eyeball_asset = project._normalize_eyeball_asset(body, args.eyeball)
+    elif same_body:
+        eyeball_asset = project._normalize_eyeball_asset(body, existing.get("eyeball_asset"))
+    else:
+        eyeball_asset = project._normalize_eyeball_asset(body, None)
+    shirt = args.shirt or existing.get("shirt") or "05"
+    shirt = str(shirt).zfill(2)
+    if shirt not in project.SHIRT_VARIANTS:
+        raise ToolkitError(f"shirt variant must be 01..17, got {shirt!r}")
+    custom_skin = None
+    custom_shirt = None
+    if has_mod and existing and existing.get("prefix"):
+        prefix = existing["prefix"]
+        if same_body and project._normalize_skin_asset(
+                body, existing.get("skin_asset")) == skin_asset:
+            p = ctx.mod_path(mod) / "Chars" / f"{prefix}_Skin_01.asrBE"
+            if p.is_file():
+                custom_skin = str(p)
+        ex_shirt = str(existing.get("shirt", "05")).zfill(2)
+        if same_body and ex_shirt == shirt:
+            p = ctx.mod_path(mod) / "Chars" / f"{prefix}_Shirt_01.asrBE"
+            if p.is_file():
+                custom_shirt = str(p)
+    width, height, out = preview.render_character_preview(
+        ctx, args.output,
+        body=body, skin_asset=skin_asset, hair_asset=hair_asset,
+        eyeball_asset=eyeball_asset, shirt_variant=shirt,
+        face_image=args.face_texture or None,
+        arms_image=args.arms_texture or None,
+        shirt_image=args.shirt_texture or None,
+        custom_skin_archive=custom_skin, custom_shirt_archive=custom_shirt,
+        angle_deg=args.angle, view=args.view,
+        size=_parse_preview_size(args.size))
+    print(f"preview rendered for {body} / {skin_asset} / {hair_asset} / "
+          f"{eyeball_asset} / shirt {shirt} -> {out} ({width}x{height})")
+    return 0
+
+
+def cmd_character_portrait(ctx: GameContext, args) -> int:
+    info = project.generate_character_portrait(
+        ctx, args.mod, args.id, args.image or None)
+    entry = info["entry"]
+    print(f"portrait updated for '{entry.get('id')}' in mod '{args.mod}' "
+          f"(cell {info['col']},{info['row']} -> {info['portrait_image']}; "
+          f"patched {len(info['assets'])} GUI asset(s))")
+    return 0
+
+
+def cmd_character_shirt_template(ctx: GameContext, args) -> int:
+    out, tex_name = project.export_stock_shirt_template(
+        ctx, args.output, body=args.body, shirt=args.shirt, opaque=args.opaque)
+    print(f"exported shirt template {tex_name} ({args.body} shirt {args.shirt}) -> {out}")
+    return 0
+
+
+def cmd_character_song(ctx: GameContext, args) -> int:
+    rel = project.set_character_walkout_song(ctx, args.mod, args.id, args.wav)
+    print(f"walkout song for '{args.id}' in mod '{args.mod}' set -> {rel}")
+    return 0
+
+
 def _ask(prompt: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
     try:
@@ -331,6 +541,7 @@ def cmd_wizard(ctx: GameContext, args) -> int:
         print("  5) Replace an FMV video")
         print("  6) Replace a walkout/streaming song with another existing XMA2 stream")
         print("  7) Set a custom between-sets song (PCM WAV)")
+        print("  8) Add / edit a new playable character (shirt texture + walkout song)")
         print("  0) Finish")
         choice = _ask("Choice", "0")
         if choice == "0":
@@ -385,6 +596,41 @@ def cmd_wizard(ctx: GameContext, args) -> int:
             if path:
                 rel, _ = project.set_set_break_song(ctx, name, path)
                 print("  saved", rel)
+        elif choice == "8":
+            cid = _ask("Character id (letters/digits, e.g. liter)")
+            if not cid:
+                continue
+            first = _ask("First name")
+            last = _ask("Last name")
+            nick = _ask("Nickname", "")
+            print("  body:", " ".join(project.CUSTOM_BODIES))
+            body = _ask("Body model", "Cust_Man_00")
+            default_skin = "01"
+            default_hair = "01" if body.startswith("Cust_Fem_") else "00"
+            skin = _ask("Skin tone 01..03", default_skin)
+            hair = _ask("Hair style (00=none/bald, 01..16)", default_hair)
+            eyeball = _ask("Eyeballs 01..04", "01")
+            shirt = _ask("Shirt variant 01..17", "05")
+            image = _ask("Custom shirt texture PNG/DDS (optional)")
+            face_tex = _ask("Custom face/head texture PNG/DDS (optional)")
+            arms_tex = _ask("Custom arms texture PNG/DDS (optional)")
+            wav = _ask("Walkout song PCM WAV (optional)")
+            try:
+                if image or face_tex or arms_tex:
+                    print("  encoding textures ...")
+                entry, written = project.add_character(
+                    ctx, name, cid, first=first, last=last, nickname=nick,
+                    body=body, shirt=shirt,
+                    skin_asset=skin, hair_asset=hair, eyeball_asset=eyeball,
+                    shirt_texture=image or None,
+                    skin_head_texture=face_tex or None,
+                    skin_arms_texture=arms_tex or None,
+                    walkout_song=wav or None)
+                print(f"  saved character '{entry['id']}' ({entry['prefix']})")
+                for f in written:
+                    print("   wrote", f)
+            except ToolkitError as exc:
+                print("  error:", exc)
         else:
             print("  unknown choice")
     print(f"Done. Mod '{name}' is active; launch the game to test it.")
@@ -552,6 +798,120 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("mod")
     p.add_argument("wav")
     p.set_defaults(func=cmd_song_setbreak)
+
+    p = sub.add_parser("character-list", help="list new roster characters defined in a mod")
+    p.add_argument("mod")
+    p.set_defaults(func=cmd_character_list)
+
+    p = sub.add_parser("character-add", aliases=["new-character"],
+                       help="add or update a genuinely new playable roster character in a mod")
+    p.add_argument("mod")
+    p.add_argument("id", help="short character id (letters/digits/_-)")
+    p.add_argument("--first", help="first name (max 15 chars)")
+    p.add_argument("--last", help="last name (max 15 chars)")
+    p.add_argument("--nickname", default=None, help="nickname (max 23 chars)")
+    p.add_argument("--body", choices=project.CUSTOM_BODIES,
+                   help="base custom body model (default: Cust_Man_00)")
+    p.add_argument("--shirt", choices=project.SHIRT_VARIANTS,
+                   help="built-in custom shirt variant 01..17 (default: 05)")
+    p.add_argument("--skin", help="skin tone 01..03 (default: 01)")
+    p.add_argument("--hair", help="hair style: 00=none/bald, 01..16 male; 01..15 female (or Fem_Hair_XX)")
+    p.add_argument("--eyeball", help="eyeball 01..04 (default: 01)")
+    p.add_argument("--skin-asset", help="skin archive name (e.g. Cust_Man_00_Skin_02)")
+    p.add_argument("--hair-asset", help="hair asset name (e.g. Hair_Male_11, Fem_Hair_03)")
+    p.add_argument("--eyeball-asset", help="eyeball asset name (e.g. Cust_Man_eyeball_01)")
+    p.add_argument("--glasses-asset", default=None, help="glasses asset name (empty = none)")
+    p.add_argument("--shirt-texture", metavar="IMAGE",
+                   help="PNG or matching DDS to replace the shirt diffuse texture")
+    p.add_argument("--face-texture", metavar="IMAGE",
+                   help="PNG or matching DDS to replace the head/face diffuse texture")
+    p.add_argument("--arms-texture", metavar="IMAGE",
+                   help="PNG or matching DDS to replace the arms diffuse texture")
+    p.add_argument("--walkout", metavar="WAV", help="walkout song PCM/float WAV")
+    p.add_argument("--rank", type=int, help="displayed rank (default 50)")
+    p.add_argument("--average", type=float, help="displayed 3-dart average (default 90.0)")
+    p.add_argument("--weight", type=int, help="displayed dart weight in grams (14..29, default 24)")
+    p.add_argument("--nationality", type=int, default=None,
+                   help="nationality index (0=England, 1=Holland...)")
+    p.add_argument("--base-pro", default=None, help="base pro stats template (default Taylor)")
+    p.add_argument("--no-activate", dest="activate", action="store_false", default=True)
+    p.set_defaults(func=cmd_character_add)
+
+    p = sub.add_parser("character-shirt", help="replace a new character's shirt texture")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("image", help="PNG or matching DXT1/DXT5 DDS image")
+    p.set_defaults(func=cmd_character_shirt)
+
+    p = sub.add_parser("character-shirt-export",
+                       help="export a new character's shirt diffuse texture as PNG/DDS")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("output", help="output .png (or .dds for the raw payload)")
+    p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
+    p.set_defaults(func=cmd_character_shirt_export)
+
+    p = sub.add_parser("character-skin-texture",
+                       help="replace a new character's head/face or arms diffuse texture")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("part", choices=["head", "arms"], help="head (face texture) or arms")
+    p.add_argument("image", help="PNG or matching DXT1/DXT5 DDS image")
+    p.set_defaults(func=cmd_character_skin_texture)
+
+    p = sub.add_parser("character-skin-export",
+                       help="export a new character's head/face or arms diffuse texture as PNG/DDS")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("part", choices=["head", "arms"], help="head (face texture) or arms")
+    p.add_argument("output", help="output .png (or .dds for the raw payload)")
+    p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
+    p.set_defaults(func=cmd_character_skin_export)
+
+    p = sub.add_parser("character-preview",
+                       help="render a PNG preview of a character appearance (3D software preview)")
+    p.add_argument("mod", help="mod name, or '-' to use stock assets only")
+    p.add_argument("output", help="output PNG path")
+    p.add_argument("--id", help="existing character id in MOD (defaults + custom archives)")
+    p.add_argument("--body", choices=project.CUSTOM_BODIES)
+    p.add_argument("--skin", help="skin tone 01..03 (or skin asset name)")
+    p.add_argument("--hair", help="hair style 00..16 male / 01..15 female (or hair asset name)")
+    p.add_argument("--eyeball", help="eyeball 01..04 (or eyeball asset name)")
+    p.add_argument("--shirt", choices=project.SHIRT_VARIANTS)
+    p.add_argument("--face-texture", metavar="IMAGE",
+                   help="pending PNG/DDS head/face texture to preview")
+    p.add_argument("--arms-texture", metavar="IMAGE",
+                   help="pending PNG/DDS arms texture to preview")
+    p.add_argument("--shirt-texture", metavar="IMAGE",
+                   help="pending PNG/DDS shirt texture to preview")
+    p.add_argument("--angle", type=float, default=-22.0,
+                   help="horizontal view angle in degrees (default -22)")
+    p.add_argument("--view", choices=["full", "head", "portrait"], default="full",
+                   help="full-body, head close-up or 256x256 PlayerSelect portrait framing")
+    p.add_argument("--size", help="output size WIDTHxHEIGHT (default full 360x470, head 320x320, portrait 256x256)")
+    p.set_defaults(func=cmd_character_preview)
+
+    p = sub.add_parser("character-portrait",
+                       help="set a new character's PlayerSelect portrait (auto headshot or PNG/DDS)")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("image", nargs="?",
+                   help="optional 256x256-ish PNG/DDS portrait; omit to render from appearance")
+    p.set_defaults(func=cmd_character_portrait)
+
+    p = sub.add_parser("character-shirt-template",
+                       help="export a stock shirt diffuse texture as a PNG/DDS shirt-designer base")
+    p.add_argument("output", help="output .png (or .dds for the raw payload)")
+    p.add_argument("--body", choices=project.CUSTOM_BODIES, default="Cust_Man_00")
+    p.add_argument("--shirt", choices=project.SHIRT_VARIANTS, default="05")
+    p.add_argument("--opaque", action="store_true", help="drop alpha when exporting PNG")
+    p.set_defaults(func=cmd_character_shirt_template)
+
+    p = sub.add_parser("character-song", help="set a new character's walkout song (PCM/float WAV)")
+    p.add_argument("mod")
+    p.add_argument("id")
+    p.add_argument("wav")
+    p.set_defaults(func=cmd_character_song)
     return parser
 
 

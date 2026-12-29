@@ -14,6 +14,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,9 @@
 #include <rex/types.h>
 
 #include "generated/default/pdc_protour_funcs.h"
+
+// Walkout song state/control live in the new-character section below.
+void StopWalkoutSong(const char* reason);
 
 namespace {
 
@@ -293,9 +297,17 @@ void TvLogoSetActive(bool active) {
 }
 
 // Walk-in lifecycle dispatcher (events 1..12): event 1 fires when a match preloads, before
-// the walk-ons; any match lifecycle event marks the TV watermark active.
+// the walk-ons; events 5/6 start the player 0/1 walk-in DMT track (hooked below for new
+// characters), and events 2/3/4/11/12 end the walk-in phase. Any match lifecycle event marks
+// the TV watermark active.
 REX_DETOUR(sub_82327F38, void, (PPCContext& ctx, u32 event_id)) {
   TvLogoSetActive(true);
+  if (event_id == 2 || event_id == 3 || event_id == 4 || event_id == 11 || event_id == 12) {
+    StopWalkoutSong("walk-in ended");
+  }
+  if (std::getenv("PDC_CHAR_TRACE") != nullptr) {
+    REXLOG_INFO("MOD CHAR: walk-in lifecycle event {}", event_id);
+  }
   original(ctx, event_id);
 }
 
@@ -3517,8 +3529,1006 @@ void MixSetBreakIntoFrame(u8* base, u32 samples_ptr) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// New roster characters (dplr entries injected at runtime) + walkout songs.
+//
+// Active mod folders (PDC_MOD_DIRS, from main.cpp) may contain characters.json:
+//   {"characters":[{id,prefix,first,last,nickname,rank,average,weight,nationality,
+//                   body,skin_asset,hair_asset,eyeball_asset,glasses_asset,walkout_song}]}
+// The hook clones a pro dplr record for every entry and appends it before the 8 save-backed
+// custom slots, so new characters are ordinary roster entries (same list/select flow, online
+// sync, career/tournament code) without overwriting any existing character or touching saves.
+//
+// Each new character keeps a valid stock body/shirt appearance index and uses a unique
+// 11-character asset prefix. The toolkit writes <prefix>.asrBE (body), <prefix>_Walkin.asrBE
+// and <prefix>_Shirt_01.asrBE (stock shirt with an optional custom diffuse texture) as normal
+// raw Asura overlays in the mod folder. The name-lookup hook resolves the reserved stock shirt
+// slot to <prefix>_Shirt_01, and the resource-lookup hook redirects the stock shirt/body/walkin
+// keys to the loaded <prefix>* archives. The injected dplr records, their cloned subobjects
+// and name nodes are allocated through the game's guest heap allocator (sub_825DAE10).
+// ---------------------------------------------------------------------------
+
+struct NCJson {
+  enum Type { kNull, kBool, kNumber, kString, kArray, kObject } type = kNull;
+  bool boolean = false;
+  double number = 0.0;
+  std::string str;
+  std::vector<NCJson> items;
+  std::vector<std::pair<std::string, NCJson>> fields;
+
+  const NCJson* Find(const char* key) const {
+    for (const auto& kv : fields) {
+      if (kv.first == key) {
+        return &kv.second;
+      }
+    }
+    return nullptr;
+  }
+  std::string AsString(const std::string& def = "") const {
+    if (type == kString) return str;
+    if (type == kNumber) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "%.15g", number);
+      return buf;
+    }
+    return def;
+  }
+  double AsNumber(double def = 0.0) const {
+    if (type == kNumber) return number;
+    if (type == kString) {
+      char* end = nullptr;
+      const double v = std::strtod(str.c_str(), &end);
+      return end != str.c_str() ? v : def;
+    }
+    return def;
+  }
+  int AsInt(int def = 0) const { return static_cast<int>(AsNumber(def)); }
+};
+
+class NCJsonParser {
+ public:
+  explicit NCJsonParser(const std::string& text) : s_(text) {}
+
+  bool Parse(NCJson& out) {
+    SkipWs();
+    if (!ParseValue(out)) return false;
+    SkipWs();
+    return p_ == s_.size();
+  }
+
+ private:
+  const std::string& s_;
+  size_t p_ = 0;
+
+  void SkipWs() {
+    while (p_ < s_.size() &&
+           (s_[p_] == ' ' || s_[p_] == '\t' || s_[p_] == '\r' || s_[p_] == '\n')) {
+      ++p_;
+    }
+  }
+  bool Eat(char c) {
+    SkipWs();
+    if (p_ < s_.size() && s_[p_] == c) {
+      ++p_;
+      return true;
+    }
+    return false;
+  }
+  bool ParseString(std::string& out) {
+    SkipWs();
+    if (p_ >= s_.size() || s_[p_] != '"') return false;
+    ++p_;
+    out.clear();
+    while (p_ < s_.size()) {
+      char c = s_[p_++];
+      if (c == '"') return true;
+      if (c == '\\') {
+        if (p_ >= s_.size()) return false;
+        char e = s_[p_++];
+        switch (e) {
+          case '"': out.push_back('"'); break;
+          case '\\': out.push_back('\\'); break;
+          case '/': out.push_back('/'); break;
+          case 'b': out.push_back('\b'); break;
+          case 'f': out.push_back('\f'); break;
+          case 'n': out.push_back('\n'); break;
+          case 'r': out.push_back('\r'); break;
+          case 't': out.push_back('\t'); break;
+          case 'u': {
+            if (p_ + 4 > s_.size()) return false;
+            u32 cp = 0;
+            for (int i = 0; i < 4; ++i) {
+              char h = s_[p_++];
+              cp <<= 4;
+              if (h >= '0' && h <= '9') cp |= static_cast<u32>(h - '0');
+              else if (h >= 'a' && h <= 'f') cp |= static_cast<u32>(h - 'a' + 10);
+              else if (h >= 'A' && h <= 'F') cp |= static_cast<u32>(h - 'A' + 10);
+              else return false;
+            }
+            if (cp < 0x80) {
+              out.push_back(static_cast<char>(cp));
+            } else if (cp < 0x800) {
+              out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+              out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else {
+              out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+              out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+              out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            }
+            break;
+          }
+          default: return false;
+        }
+      } else {
+        out.push_back(c);
+      }
+    }
+    return false;
+  }
+  bool ParseValue(NCJson& out) {
+    SkipWs();
+    if (p_ >= s_.size()) return false;
+    char c = s_[p_];
+    if (c == '{') {
+      ++p_;
+      out.type = NCJson::kObject;
+      SkipWs();
+      if (p_ < s_.size() && s_[p_] == '}') {
+        ++p_;
+        return true;
+      }
+      while (true) {
+        std::string key;
+        if (!ParseString(key)) return false;
+        if (!Eat(':')) return false;
+        NCJson value;
+        if (!ParseValue(value)) return false;
+        out.fields.emplace_back(std::move(key), std::move(value));
+        SkipWs();
+        if (p_ < s_.size() && s_[p_] == ',') {
+          ++p_;
+          continue;
+        }
+        return Eat('}');
+      }
+    }
+    if (c == '[') {
+      ++p_;
+      out.type = NCJson::kArray;
+      SkipWs();
+      if (p_ < s_.size() && s_[p_] == ']') {
+        ++p_;
+        return true;
+      }
+      while (true) {
+        NCJson value;
+        if (!ParseValue(value)) return false;
+        out.items.push_back(std::move(value));
+        SkipWs();
+        if (p_ < s_.size() && s_[p_] == ',') {
+          ++p_;
+          continue;
+        }
+        return Eat(']');
+      }
+    }
+    if (c == '"') {
+      out.type = NCJson::kString;
+      return ParseString(out.str);
+    }
+    if (p_ + 4 <= s_.size() && s_.compare(p_, 4, "true") == 0) {
+      p_ += 4;
+      out.type = NCJson::kBool;
+      out.boolean = true;
+      return true;
+    }
+    if (p_ + 5 <= s_.size() && s_.compare(p_, 5, "false") == 0) {
+      p_ += 5;
+      out.type = NCJson::kBool;
+      out.boolean = false;
+      return true;
+    }
+    if (p_ + 4 <= s_.size() && s_.compare(p_, 4, "null") == 0) {
+      p_ += 4;
+      out.type = NCJson::kNull;
+      return true;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+      const char* begin = s_.c_str() + p_;
+      char* end = nullptr;
+      out.number = std::strtod(begin, &end);
+      if (end == begin) return false;
+      p_ = static_cast<size_t>(end - s_.c_str());
+      out.type = NCJson::kNumber;
+      return true;
+    }
+    return false;
+  }
+};
+
+u32 Hash31Name(const std::string& text) {
+  u32 h = 0;
+  for (unsigned char c : text) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+    if (c == '\\') c = '/';
+    h = h * 31u + c;
+  }
+  return h;
+}
+
+// UTF-8 -> fixed-width UTF-16BE NUL-padded character buffer.
+void WriteGuestWideFixed(u8* base, u32 guest_addr, size_t units, const std::string& text) {
+  std::vector<u16> cps;
+  size_t i = 0;
+  while (i < text.size() && cps.size() + 1 < units) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    u32 cp = 0;
+    size_t n = 1;
+    if (c < 0x80) {
+      cp = c;
+    } else if ((c & 0xE0) == 0xC0 && i + 1 < text.size()) {
+      cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F);
+      n = 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < text.size()) {
+      cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) |
+           (static_cast<unsigned char>(text[i + 2]) & 0x3F);
+      n = 3;
+    } else {
+      cp = '?';
+    }
+    if (cp > 0xFFFF) cp = '?';
+    cps.push_back(static_cast<u16>(cp));
+    i += n;
+  }
+  std::memset(base + guest_addr, 0, units * 2);
+  for (size_t k = 0; k < cps.size(); ++k) {
+    base[guest_addr + k * 2] = static_cast<u8>(cps[k] >> 8);
+    base[guest_addr + k * 2 + 1] = static_cast<u8>(cps[k] & 0xFF);
+  }
+}
+
+struct NewCharacterDef {
+  std::string id;
+  std::string prefix;
+  std::string first;
+  std::string last;
+  std::string nickname;
+  std::string body;       // custom body asset family, e.g. Cust_Man_00
+  std::string skin_asset;    // base skin archive, e.g. Cust_Man_00_Skin_02
+  std::string hair_asset;    // stock hair asset, e.g. Hair_Male_11 / Fem_Hair_03
+  std::string eyeball_asset; // stock eyeball asset, e.g. Cust_Man_eyeball_01
+  std::string walkout_song;
+  std::string base_pro;
+  int body_index = 0;     // 0..5 Cust_Man_00..05, 6..7 Cust_Fem_00..01
+  int shirt_index = 0;    // desired built-in shirt variant index 0..16
+  int lookup_shirt_index = 0;  // actual stock shirt variant used for hash mapping
+  int skin_index = 0;          // desired skin tone variant index 0..2
+  int lookup_skin_index = 0;   // actual stock skin variant used for hash mapping
+  int hair_index = 0;          // appearance bitfield hair / eyeball / glasses indices
+  int eyeball_index = 0;
+  int glasses_index = 0;
+  int portrait_cell = -1;      // PlayerSelect portrait atlas cell (flat 0..31, col+row*8)
+  bool use_custom_skin = false;
+  u32 stock_shirt_key = 0;
+  u32 custom_shirt_key = 0;
+  u32 stock_body_key = 0;
+  u32 custom_body_key = 0;
+  u32 stock_walkin_key = 0;
+  u32 custom_walkin_key = 0;
+  u32 stock_skin_key = 0;
+  u32 custom_skin_key = 0;
+  u32 shirt_name_node = 0;
+  u32 skin_name_node = 0;
+  int rank = 50;
+  int weight = 24;
+  int nationality = 0;
+  float average = 90.0f;
+  u32 guest_obj = 0;
+};
+
+struct NewCharacterState {
+  std::vector<NewCharacterDef> defs;
+  u32 injected_array = 0;
+  u32 injected_count = 0;
+};
+
+NewCharacterState& NCState() {
+  static NewCharacterState state;
+  return state;
+}
+
+constexpr int kNcMaxCharacters = 16;
+constexpr u32 kNcBlockSize = 0x8000;  // guest-heap scratch block (dplr array + records/names)
+constexpr u32 kNcArrayEntries = 96;   // game limit for dplr roster entries
+
+struct NCScratchAlloc {
+  u32 next = 0;
+  u32 end = 0;
+  u32 Alloc(u32 size, u32 align = 4) {
+    u32 p = (next + align - 1) & ~(align - 1);
+    if (p + size > end) return 0;
+    next = p + size;
+    return p;
+  }
+};
+
+int CustomBodyIndex(const std::string& body) {
+  if (body == "Cust_Man_00") return 0;
+  if (body == "Cust_Man_01") return 1;
+  if (body == "Cust_Man_02") return 2;
+  if (body == "Cust_Man_03") return 3;
+  if (body == "Cust_Man_04") return 4;
+  if (body == "Cust_Man_05") return 5;
+  if (body == "Cust_Fem_00") return 6;
+  if (body == "Cust_Fem_01") return 7;
+  return -1;
+}
+
+int ParseShirtVariantIndex(const std::string& shirt, const std::string& shirt_asset) {
+  int value = 0;
+  if (std::sscanf(shirt.c_str(), "%d", &value) == 1 && value >= 1 && value <= 17) {
+    return value - 1;
+  }
+  const size_t pos = shirt_asset.rfind("Shirt_");
+  if (pos != std::string::npos &&
+      std::sscanf(shirt_asset.c_str() + pos + 6, "%d", &value) == 1 &&
+      value >= 1 && value <= 17) {
+    return value - 1;
+  }
+  return 4;  // default built-in shirt variant 05
+}
+
+// Extract the decimal suffix after a known asset-name prefix (e.g. "Hair_Male_11" -> 11).
+int AssetNameSuffix(const std::string& asset, const char* prefix) {
+  const std::string p(prefix);
+  if (asset.size() <= p.size() || asset.compare(0, p.size(), p) != 0) return -1;
+  int value = 0;
+  if (std::sscanf(asset.c_str() + p.size(), "%d", &value) != 1) return -1;
+  return value;
+}
+
+int ParseSkinToneIndex(const std::string& skin_asset) {
+  const size_t pos = skin_asset.rfind("Skin_");
+  if (pos != std::string::npos) {
+    int value = 0;
+    if (std::sscanf(skin_asset.c_str() + pos + 5, "%d", &value) == 1 && value >= 1 &&
+        value <= 3) {
+      return value - 1;
+    }
+  }
+  return 0;
+}
+
+int ParseHairIndex(const std::string& hair_asset, bool female) {
+  if (hair_asset.empty()) return 0;
+  if (female) {
+    const int v = AssetNameSuffix(hair_asset, "Fem_Hair_");
+    return (v >= 1 && v <= 15) ? v - 1 : 0;
+  }
+  const int v = AssetNameSuffix(hair_asset, "Hair_Male_");
+  return (v >= 0 && v <= 16) ? v : 0;
+}
+
+int ParseEyeballIndex(const std::string& eyeball_asset, bool female) {
+  const int v = AssetNameSuffix(eyeball_asset, female ? "Cust_Fem_eyeball_" : "Cust_Man_eyeball_");
+  return (v >= 1 && v <= 4) ? v - 1 : 0;
+}
+
+u32 GuestAlloc(u8* base, const PPCContext& caller_ctx, u32 size) {
+  PPCContext call = caller_ctx;
+  call.r3.u64 = size;
+  sub_825DAE10(call, base);
+  return static_cast<u32>(call.r3.u32);
+}
+
+std::string TrimCopy(const std::string& in) {
+  size_t a = 0;
+  size_t b = in.size();
+  while (a < b && std::isspace(static_cast<unsigned char>(in[a]))) ++a;
+  while (b > a && std::isspace(static_cast<unsigned char>(in[b - 1]))) --b;
+  return in.substr(a, b - a);
+}
+
+void LoadNewCharacterDefsOnce() {
+  static bool loaded = false;
+  if (loaded) return;
+  loaded = true;
+  NewCharacterState& st = NCState();
+  const char* dirs_env = std::getenv("PDC_MOD_DIRS");
+  if (!dirs_env || !*dirs_env) return;
+  std::string dirs(dirs_env);
+  size_t start = 0;
+  while (start <= dirs.size()) {
+    size_t end = dirs.find(';', start);
+    if (end == std::string::npos) end = dirs.size();
+    std::string dir = TrimCopy(dirs.substr(start, end - start));
+    start = end + 1;
+    if (dir.empty()) continue;
+    const std::filesystem::path manifest = std::filesystem::path(dir) / "characters.json";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(manifest, ec)) continue;
+    std::ifstream in(manifest, std::ios::binary);
+    if (!in) continue;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    NCJson root;
+    NCJsonParser parser(text);
+    if (!parser.Parse(root) || root.type != NCJson::kObject) {
+      REXLOG_WARN("MOD CHAR: cannot parse '{}'", manifest.string());
+      continue;
+    }
+    const NCJson* arr = root.Find("characters");
+    if (!arr || arr->type != NCJson::kArray) continue;
+    for (const NCJson& item : arr->items) {
+      if (item.type != NCJson::kObject) continue;
+      auto field = [&](const char* key, const std::string& def = "") {
+        const NCJson* v = item.Find(key);
+        return v ? v->AsString(def) : def;
+      };
+      auto num = [&](const char* key, double def) {
+        const NCJson* v = item.Find(key);
+        return v ? v->AsNumber(def) : def;
+      };
+      NewCharacterDef def;
+      def.id = field("id");
+      def.prefix = field("prefix");
+      def.first = field("first");
+      def.last = field("last");
+      def.nickname = field("nickname");
+      def.body = field("body", "Cust_Man_00");
+      def.shirt_index = ParseShirtVariantIndex(field("shirt", "05"), field("shirt_asset"));
+      def.body_index = CustomBodyIndex(def.body);
+      if (def.body_index < 0) {
+        REXLOG_WARN("MOD CHAR: unknown body model '{}' for '{}'; using Cust_Man_00",
+                    def.body, field("id"));
+        def.body = "Cust_Man_00";
+        def.body_index = 0;
+      }
+      def.walkout_song = field("walkout_song");
+      def.base_pro = field("base_pro", "Taylor");
+      def.rank = static_cast<int>(num("rank", 50));
+      def.weight = static_cast<int>(num("weight", 24));
+      def.nationality = static_cast<int>(num("nationality", 0));
+      def.average = static_cast<float>(num("average", 90.0));
+      const bool female = def.body_index >= 6;
+      def.skin_asset = field("skin_asset", def.body + "_Skin_01");
+      def.skin_index = ParseSkinToneIndex(def.skin_asset);
+      def.hair_asset =
+          field("hair_asset", female ? "Fem_Hair_01" : "Hair_Male_00");
+      def.hair_index = ParseHairIndex(def.hair_asset, female);
+      def.eyeball_asset =
+          field("eyeball_asset", female ? "Cust_Fem_eyeball_01" : "Cust_Man_eyeball_01");
+      def.eyeball_index = ParseEyeballIndex(def.eyeball_asset, female);
+      def.glasses_index = 0;  // the custom appearance table has no glasses entries
+      def.portrait_cell = static_cast<int>(num("portrait_cell", -1));
+      if (def.portrait_cell < 0 || def.portrait_cell >= 32) def.portrait_cell = -1;
+      if (def.prefix.empty()) {
+        def.prefix = "ModChar0000";
+      }
+      if (def.prefix.size() < 11) {
+        def.prefix.append(11 - def.prefix.size(), '0');
+      }
+      if (def.prefix.size() > 11) {
+        def.prefix.resize(11);
+      }
+      {
+        std::error_code skin_ec;
+        const std::filesystem::path skin_file =
+            std::filesystem::path(dir) / "Chars" / (def.prefix + "_Skin_01.asrBE");
+        def.use_custom_skin = std::filesystem::is_regular_file(skin_file, skin_ec);
+      }
+      if (def.id.empty()) def.id = def.prefix;
+      if (def.first.empty()) def.first = "Mod";
+      if (def.last.empty()) def.last = def.prefix;
+      if (def.walkout_song.empty()) {
+        // keep empty: generic walk-in music is used
+      } else {
+        std::filesystem::path song(def.walkout_song);
+        if (song.is_relative()) song = std::filesystem::path(dir) / song;
+        def.walkout_song = song.string();
+      }
+      if (def.rank < 0) def.rank = 0;
+      if (def.rank > 255) def.rank = 255;
+      if (def.weight < 14) def.weight = 14;
+      if (def.weight > 29) def.weight = 29;
+      if (static_cast<int>(st.defs.size()) >= kNcMaxCharacters) {
+        REXLOG_WARN("MOD CHAR: too many new characters; skipping '{}'", def.id);
+        break;
+      }
+      st.defs.push_back(std::move(def));
+    }
+  }
+  if (!st.defs.empty()) {
+    REXLOG_INFO("MOD CHAR: {} new character definition(s) loaded", st.defs.size());
+  }
+}
+
+void InjectNewCharacters(u8* base, const PPCContext& caller_ctx) {
+  LoadNewCharacterDefsOnce();
+  NewCharacterState& st = NCState();
+  if (st.defs.empty()) return;
+  const u32 old_count = ReadBe32(base, 0x828562B4);
+  const u32 old_array = ReadBe32(base, 0x828562B8);
+  if (old_count < 8 || old_count > kNcArrayEntries || old_array < 0x10000) return;
+  if (st.injected_array && old_array == st.injected_array && old_count == st.injected_count) {
+    // already injected in this process (array pointer still ours)
+    return;
+  }
+  const u32 base_pro_count = old_count - 8;
+  const int n = static_cast<int>(st.defs.size());
+  const u32 new_count = old_count + static_cast<u32>(n);
+  if (new_count > kNcArrayEntries) {
+    REXLOG_WARN("MOD CHAR: dplr count limit reached; skipping injection");
+    return;
+  }
+
+  // Clone the first pro dplr record (Taylor) for every new character.
+  const u32 tmpl_obj = ReadBe32(base, old_array);
+  if (tmpl_obj < 0x10000) {
+    REXLOG_WARN("MOD CHAR: dplr template object missing");
+    return;
+  }
+
+  // The title resolves custom appearance parts through stock variant tables. Custom
+  // characters keep a valid stock shirt variant slot, and the name/resource hooks redirect
+  // that slot's hash key to the character's unique <prefix>_Shirt_01 assets. Reserve slots
+  // used by saved custom characters (and other new characters) so nothing gets overwritten.
+  bool used_shirt[8][17] = {};
+  bool used_skin[8][3] = {};
+  for (u32 j = 0; j < 8; ++j) {
+    const u32 obj = ReadBe32(base, old_array + (base_pro_count + j) * 4);
+    if (obj < 0x10000) continue;
+    const u32 sub = ReadBe32(base, obj + 136);
+    if (sub < 0x10000) continue;
+    if (ReadBe32(base, sub + 12) != 0) continue;  // pro-style appearance
+    const u32 b = ReadBe32(base, sub + 0);
+    const u32 sh = ReadBe32(base, sub + 8);
+    const u32 sk = ReadBe32(base, sub + 4);
+    if (b < 8 && sh < 17) used_shirt[b][sh] = true;
+    if (b < 8 && sk < 3) used_skin[b][sk] = true;
+  }
+  for (int k = 0; k < n; ++k) {
+    NewCharacterDef& def = st.defs[k];
+    if (def.body_index < 0 || def.body_index > 7) def.body_index = 0;
+    if (def.shirt_index < 0 || def.shirt_index > 16) def.shirt_index = 4;
+    if (def.skin_index < 0 || def.skin_index > 2) def.skin_index = 0;
+  }
+  // Skin lookup slots are limited to the 3 stock tones per body. Characters without a custom
+  // skin archive keep their exact stock skin tone, so reserve those slots first, then place
+  // custom-skin characters (preferring their requested tone) into the remaining slots.
+  for (int k = 0; k < n; ++k) {
+    const NewCharacterDef& def = st.defs[k];
+    if (!def.use_custom_skin) used_skin[def.body_index][def.skin_index] = true;
+  }
+  std::vector<char> skin_placed(static_cast<size_t>(n), 0);
+  bool custom_skin_owner[8][3] = {};
+  for (int pass = 0; pass < 2; ++pass) {
+    for (int k = 0; k < n; ++k) {
+      NewCharacterDef& def = st.defs[k];
+      if (!def.use_custom_skin || skin_placed[static_cast<size_t>(k)]) continue;
+      const int b = def.body_index;
+      if (pass == 0) {
+        if (used_skin[b][def.skin_index]) continue;
+        used_skin[b][def.skin_index] = true;
+        custom_skin_owner[b][def.skin_index] = true;
+        def.lookup_skin_index = def.skin_index;
+        skin_placed[static_cast<size_t>(k)] = 1;
+      } else {
+        for (int idx = 0; idx < 3; ++idx) {
+          if (!used_skin[b][idx]) {
+            used_skin[b][idx] = true;
+            custom_skin_owner[b][idx] = true;
+            def.lookup_skin_index = idx;
+            skin_placed[static_cast<size_t>(k)] = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+  for (int k = 0; k < n; ++k) {
+    NewCharacterDef& def = st.defs[k];
+    const int b = def.body_index;
+    if (def.use_custom_skin && skin_placed[static_cast<size_t>(k)]) {
+      char skin_name[64];
+      std::snprintf(skin_name, sizeof(skin_name), "%s_Skin_%02d", def.body.c_str(),
+                    def.lookup_skin_index + 1);
+      def.stock_skin_key = Hash31Name(skin_name);
+      def.custom_skin_key = Hash31Name(def.prefix + "_Skin_01");
+      continue;
+    }
+    if (def.use_custom_skin) {
+      // No free slot: fall back to a stock tone that is not redirected to another custom
+      // skin archive when one exists.
+      int fb = def.skin_index;
+      if (custom_skin_owner[b][fb]) {
+        for (int idx = 0; idx < 3; ++idx) {
+          if (!custom_skin_owner[b][idx]) {
+            fb = idx;
+            break;
+          }
+        }
+      }
+      REXLOG_WARN("MOD CHAR: '{}' no free skin slot on body {}; custom skin texture skipped "
+                  "(stock tone {})", def.id, b, fb + 1);
+      def.use_custom_skin = false;
+      def.lookup_skin_index = fb;
+    } else {
+      def.lookup_skin_index = def.skin_index;
+    }
+  }
+  for (int k = 0; k < n; ++k) {
+    NewCharacterDef& def = st.defs[k];
+    const int b = def.body_index;
+    const int desired = def.shirt_index;
+    int chosen = -1;
+    if (!used_shirt[b][desired]) {
+      chosen = desired;
+    } else {
+      for (int idx = 0; idx < 17; ++idx) {
+        if (!used_shirt[b][idx]) {
+          chosen = idx;
+          break;
+        }
+      }
+    }
+    if (chosen < 0) {
+      REXLOG_WARN("MOD CHAR: no free shirt lookup slot for body {}; reusing variant {}",
+                  b, desired + 1);
+      chosen = desired;
+    }
+    used_shirt[b][chosen] = true;
+    def.lookup_shirt_index = chosen;
+    char stock_name[64];
+    std::snprintf(stock_name, sizeof(stock_name), "%s_Shirt_%02d", def.body.c_str(), chosen + 1);
+    def.stock_shirt_key = Hash31Name(stock_name);
+    def.custom_shirt_key = Hash31Name(def.prefix + "_Shirt_01");
+    def.stock_body_key = Hash31Name(def.body);
+    def.custom_body_key = Hash31Name(def.prefix);
+    def.stock_walkin_key = Hash31Name(def.body + "_Walkin");
+    def.custom_walkin_key = Hash31Name(def.prefix + "_Walkin");
+    if (chosen != desired) {
+      REXLOG_INFO("MOD CHAR: '{}' stock shirt slot {} busy; using body {} shirt {} slot",
+                  def.id, desired + 1, b, chosen + 1);
+    }
+  }
+
+  const u32 block = GuestAlloc(base, caller_ctx, kNcBlockSize);
+  if (block < 0x10000) {
+    REXLOG_WARN("MOD CHAR: guest heap allocation failed");
+    return;
+  }
+  NCScratchAlloc alloc{block, block + kNcBlockSize};
+  const u32 array_addr = alloc.Alloc(kNcArrayEntries * 4, 4);
+  if (!array_addr) {
+    REXLOG_WARN("MOD CHAR: scratch allocation failed (array)");
+    return;
+  }
+
+  // Pointer array: original pros, new characters, then the 8 save custom slots shifted.
+  for (u32 i = 0; i < base_pro_count; ++i) {
+    WriteBe32(base, array_addr + i * 4, ReadBe32(base, old_array + i * 4));
+  }
+
+  std::vector<u32> new_objs(n, 0);
+  for (int k = 0; k < n; ++k) {
+    NewCharacterDef& def = st.defs[k];
+    const u32 obj = alloc.Alloc(188, 4);
+    if (!obj) {
+      REXLOG_WARN("MOD CHAR: scratch space exhausted");
+      return;
+    }
+    std::memcpy(base + obj, base + tmpl_obj, 188);
+    auto clone_sub = [&](u32 off, u32 size) -> u32 {
+      const u32 src = ReadBe32(base, obj + off);
+      if (src < 0x10000) return 0;
+      const u32 dst = alloc.Alloc(size, 4);
+      if (!dst) return 0;
+      std::memcpy(base + dst, base + src, size);
+      WriteBe32(base, obj + off, dst);
+      return dst;
+    };
+    const u32 sub136 = clone_sub(136, 20);
+    const u32 sub140 = clone_sub(140, 12);
+    clone_sub(144, 2);
+    clone_sub(148, 112);
+    if (!sub136 || !sub140) {
+      REXLOG_WARN("MOD CHAR: scratch space exhausted (subobjects)");
+      return;
+    }
+    // Names: fixed 16/16/24 UTF-16BE units.
+    WriteGuestWideFixed(base, obj + 8, 16, def.first);
+    WriteGuestWideFixed(base, obj + 40, 16, def.last);
+    WriteGuestWideFixed(base, obj + 72, 24, def.nickname);
+    // Basic player record fields.
+    WriteBe32(base, obj + 4, 1);  // pro-style record (+4 != 2 -> stats shown in PlayerSelect)
+    base[obj + 121] = static_cast<u8>(100 + k);  // unique selectable category
+    base[obj + 123] = static_cast<u8>(def.nationality & 0xFF);
+    const u32 average_bits = std::bit_cast<u32>(def.average);
+    WriteBe32(base, obj + 128, average_bits);
+    base[obj + 160] = static_cast<u8>(def.rank & 0xFF);
+    WriteBe32(base, obj + 152, base_pro_count + static_cast<u32>(k));
+    // Dart weight lives in the high nibble of sub+140 byte 8 as (weight - 14).
+    base[sub140 + 8] = static_cast<u8>((base[sub140 + 8] & 0x0F) | (((def.weight - 14) & 0x0F) << 4));
+
+    // Custom-style appearance fields; stock tables supply body/skin/hair/eye/glasses
+    // keys, and the shirt/skin keys are redirected to our per-character prefix assets.
+    WriteBe32(base, sub136 + 0, static_cast<u32>(def.body_index));
+    WriteBe32(base, sub136 + 4, static_cast<u32>(def.lookup_skin_index));
+    WriteBe32(base, sub136 + 8, static_cast<u32>(def.lookup_shirt_index));
+    WriteBe32(base, sub136 + 12, 0); // custom asset branch (not pro roster table)
+    u32 look = 0x00020003u;
+    look = (look & ~(0x1Fu << 23)) | ((static_cast<u32>(def.hair_index) & 0x1Fu) << 23);
+    look = (look & ~(0xFu << 19)) | ((static_cast<u32>(def.eyeball_index) & 0xFu) << 19);
+    look = (look & ~(0xFu << 28)) | ((static_cast<u32>(def.glasses_index) & 0xFu) << 28);
+    WriteBe32(base, sub136 + 16, look);
+
+    // Name nodes for <prefix>_Shirt_01 and (when present) <prefix>_Skin_01;
+    // sub_82329D58 returns them when the title resolves our redirected stock keys.
+    auto alloc_name_node = [&](const std::string& name, u32* out_node) -> bool {
+      const u32 str_addr = alloc.Alloc(static_cast<u32>(name.size()) + 1, 1);
+      if (!str_addr) return false;
+      std::memcpy(base + str_addr, name.c_str(), name.size() + 1);
+      const u32 node_addr = alloc.Alloc(4, 4);
+      if (!node_addr) return false;
+      WriteBe32(base, node_addr, str_addr);
+      *out_node = node_addr;
+      return true;
+    };
+    if (!alloc_name_node(def.prefix + "_Shirt_01", &def.shirt_name_node) ||
+        (def.use_custom_skin &&
+         !alloc_name_node(def.prefix + "_Skin_01", &def.skin_name_node))) {
+      REXLOG_WARN("MOD CHAR: scratch space exhausted (name)");
+      return;
+    }
+
+    def.guest_obj = obj;
+    new_objs[k] = obj;
+  }
+
+  for (int k = 0; k < n; ++k) {
+    WriteBe32(base, array_addr + (base_pro_count + static_cast<u32>(k)) * 4, new_objs[k]);
+  }
+  for (u32 j = 0; j < 8; ++j) {
+    const u32 old_slot = base_pro_count + j;
+    const u32 new_slot = base_pro_count + static_cast<u32>(n) + j;
+    WriteBe32(base, array_addr + new_slot * 4, ReadBe32(base, old_array + old_slot * 4));
+  }
+  WriteBe32(base, 0x828562B8, array_addr);
+  WriteBe32(base, 0x828562B4, new_count);
+  st.injected_array = array_addr;
+  st.injected_count = new_count;
+  REXLOG_INFO("MOD CHAR: injected {} new roster character(s) (dplr count {} -> {}), array {:#x}",
+              n, old_count, new_count, array_addr);
+  for (const auto& def : st.defs) {
+    REXLOG_INFO("MOD CHAR:   '{} {}' id={} obj={:#x} body={} skin={} hair={} eyes={} shirt_slot=v{:02d} skin_slot=v{:02d}{} portrait_cell={} song={}",
+                def.first, def.last, def.id, def.guest_obj, def.body, def.skin_asset,
+                def.hair_asset, def.eyeball_asset, def.lookup_shirt_index + 1,
+                def.lookup_skin_index + 1, def.use_custom_skin ? " (custom skin)" : "",
+                def.portrait_cell, def.walkout_song.empty() ? "(generic)" : def.walkout_song);
+  }
+}
+
+// Generic world/menu reset also used when Common.asrBE is (re)loaded.
+REX_DETOUR(sub_8232DC40, void, (PPCContext& ctx)) {
+  original(ctx);
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  InjectNewCharacters(base, ctx);
+}
+
+// Name lookup for custom asset names (sub_82329D58 is a key -> node+4 BST lookup; the node
+// stores a pointer to the NUL-terminated asset name string at +0). For each new character,
+// both its reserved stock shirt key and its unique <prefix>_Shirt_01 key resolve to the
+// character's own shirt asset name so the loader pulls the modded Asura archive.
+REX_DETOUR(sub_82329D58, u32, (PPCContext& ctx, u32 tree, u32 key)) {
+  const u32 ret = original(ctx, tree, key);
+  for (const auto& def : NCState().defs) {
+    if (def.shirt_name_node &&
+        (key == def.stock_shirt_key || key == def.custom_shirt_key)) {
+      return def.shirt_name_node;
+    }
+    if (def.use_custom_skin && def.skin_name_node &&
+        (key == def.stock_skin_key || key == def.custom_skin_key)) {
+      return def.skin_name_node;
+    }
+  }
+  return ret;
+}
+
+// Resource lookup by name hash (sub_8213DFF0). The asset database registers each loaded
+// archive under the hash of its own basename, while the character's stock appearance tables
+// still yield stock keys for the reserved shirt variant, the body and the walk-in archive.
+// Redirect those stock keys to the character's <prefix>* archives so preloading, model
+// assembly and the walkout find the modded resources. Several new characters can share a
+// stock body model, so every matching definition is tried before falling back to the stock
+// lookup (which also covers saved custom characters when no new character archive is loaded).
+REX_DETOUR(sub_8213DFF0, u32, (PPCContext& ctx, u32 key)) {
+  const auto& defs = NCState().defs;
+  for (const auto& def : defs) {
+    if (!def.shirt_name_node) continue;
+    if (def.stock_shirt_key && key == def.stock_shirt_key) {
+      const u32 hit = original(ctx, def.custom_shirt_key);
+      if (hit) {
+        return hit;
+      }
+    }
+    if (def.use_custom_skin && def.skin_name_node && def.stock_skin_key &&
+        key == def.stock_skin_key) {
+      const u32 hit = original(ctx, def.custom_skin_key);
+      if (hit) {
+        return hit;
+      }
+    }
+  }
+  for (const auto& def : defs) {
+    if (!def.shirt_name_node) continue;
+    if (def.stock_body_key && key == def.stock_body_key) {
+      const u32 hit = original(ctx, def.custom_body_key);
+      if (hit) {
+        return hit;
+      }
+    } else if (def.stock_walkin_key && key == def.stock_walkin_key) {
+      const u32 hit = original(ctx, def.custom_walkin_key);
+      if (hit) {
+        return hit;
+      }
+    }
+  }
+  return original(ctx, key);
+}
+
+// PlayerSelect / Results / InGame portrait lookup (sub_8232E6C0(obj, out1, out2)).
+// The stock routine maps the dplr category byte at obj+121 to a 256x256 cell of the
+// player_select_texture_nextgen atlas and writes four floats (u0,v0,u1,v1) to out2.
+// New characters get a blank atlas cell patched with their generated portrait by the
+// toolkit mod GUI overlays; return that cell's UV rectangle for them.
+REX_DETOUR(sub_8232E6C0, void, (PPCContext& ctx, u32 obj, u32 out1, u32 out2)) {
+  original(ctx, obj, out1, out2);
+  if (obj < 0x10000 || out2 < 0x10000) return;
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (!base) return;
+  const int category = base[obj + 121];
+  const auto& defs = NCState().defs;
+  for (size_t k = 0; k < defs.size(); ++k) {
+    const auto& def = defs[k];
+    if (def.portrait_cell < 0) continue;
+    if (obj != def.guest_obj && category != 100 + static_cast<int>(k)) continue;
+    const int col = def.portrait_cell % 8;
+    const int row = def.portrait_cell / 8;
+    const float u0 = static_cast<float>(col * 128) / 1024.0f;
+    const float v0 = static_cast<float>(row * 128) / 512.0f;
+    const float u1 = static_cast<float>(col * 128 + 127) / 1024.0f;
+    const float v1 = static_cast<float>(row * 128 + 127) / 512.0f;
+    WriteBe32(base, out2 + 0, std::bit_cast<u32>(u0));
+    WriteBe32(base, out2 + 4, std::bit_cast<u32>(v0));
+    WriteBe32(base, out2 + 8, std::bit_cast<u32>(u1));
+    WriteBe32(base, out2 + 12, std::bit_cast<u32>(v1));
+    return;
+  }
+}
+
+// Walk-out music / DMT selection for new roster characters.
+void StartWalkoutSong(const std::string& path, const std::string& who);
+
+REX_DETOUR(sub_82342228, void, (PPCContext& ctx, u32 slot)) {
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  u32 match_slot = 0xFFFFFFFF;
+  if (slot == 5) {
+    match_slot = ReadBe32(base, 0x828534E8);
+  } else if (slot == 6) {
+    match_slot = ReadBe32(base, 0x828534EC);
+  }
+  if (match_slot != 0xFFFFFFFF) {
+    const u32 count = ReadBe32(base, 0x828562A8);
+    if (match_slot < count) {
+      const u32 array = ReadBe32(base, 0x828562A4);
+      const u32 player = array >= 0x10000 ? ReadBe32(base, array + match_slot * 4) : 0;
+      const u32 dplr = player >= 0x10000 ? ReadBe32(base, player + 8) : 0;
+      const auto& defs = NCState().defs;
+      for (size_t k = 0; k < defs.size(); ++k) {
+        if (defs[k].guest_obj == dplr && dplr != 0) {
+          if (!defs[k].walkout_song.empty()) {
+            StopWalkoutSong("next walkout");
+            StartWalkoutSong(defs[k].walkout_song, defs[k].first + " " + defs[k].last);
+            return;  // suppress the default DMT walk-in track
+          }
+          // No custom song: let the title play its generic custom walk-in track.
+          break;
+        }
+      }
+    }
+  }
+  original(ctx, slot);
+}
+
+std::mutex g_walkout_mutex;
+std::mutex g_walkout_load_mutex;
+std::vector<float> g_walkout_pcm;
+std::atomic<size_t> g_walkout_pos{0};
+std::atomic<bool> g_walkout_ready{false};
+std::atomic<bool> g_walkout_active{false};
+std::string g_walkout_loaded_path;
+
+void StartWalkoutSong(const std::string& path, const std::string& who) {
+  if (path.empty()) return;
+  std::lock_guard<std::mutex> load_lock(g_walkout_load_mutex);
+  if (g_walkout_loaded_path != path || g_walkout_pcm.empty()) {
+    std::vector<float> pcm;
+    if (!LoadWav48kStereo(path.c_str(), pcm)) {
+      REXLOG_WARN("MOD CHAR: cannot load walkout WAV '{}'", path);
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_walkout_mutex);
+      g_walkout_pcm = std::move(pcm);
+      g_walkout_pos.store(0);
+      g_walkout_ready.store(true);
+      g_walkout_active.store(true);
+    }
+    g_walkout_loaded_path = path;
+    REXLOG_INFO("MOD CHAR: loaded walkout song '{}' for {} ({} stereo frames)", path, who,
+                g_walkout_pcm.size() / 2);
+  } else {
+    std::lock_guard<std::mutex> lock(g_walkout_mutex);
+    g_walkout_pos.store(0);
+    g_walkout_ready.store(true);
+    g_walkout_active.store(true);
+  }
+  REXLOG_INFO("MOD CHAR: playing walkout song for {} ('{}')", who, path);
+}
+
+void StopWalkoutSong(const char* reason) {
+  if (!g_walkout_active.exchange(false, std::memory_order_acq_rel)) {
+    return;
+  }
+  g_walkout_ready.store(false, std::memory_order_release);
+  REXLOG_INFO("MOD CHAR: stopped walkout song after {} frames ({})", g_walkout_pos.load(), reason);
+}
+
+void MixWalkoutIntoFrame(u8* base, u32 samples_ptr) {
+  if (!g_walkout_ready.load(std::memory_order_acquire) || samples_ptr < 0x10000) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_walkout_mutex);
+  if (!g_walkout_ready.load(std::memory_order_relaxed)) return;
+  constexpr size_t kSamples = 256;
+  const size_t frames = g_walkout_pcm.size() / 2;
+  const size_t pos = g_walkout_pos.load(std::memory_order_relaxed);
+  if (pos >= frames) {
+    g_walkout_ready.store(false, std::memory_order_release);
+    if (g_walkout_active.exchange(false, std::memory_order_acq_rel)) {
+      REXLOG_INFO("MOD CHAR: walkout song finished after {} frames", frames);
+    }
+    return;
+  }
+  const size_t n = (frames - pos) < kSamples ? (frames - pos) : kSamples;
+  u8* p = base + samples_ptr;
+  for (size_t i = 0; i < n; ++i) {
+    const float l = g_walkout_pcm[(pos + i) * 2] * 0.85f;
+    const float r = g_walkout_pcm[(pos + i) * 2 + 1] * 0.85f;
+    u8* pl = p + i * 4;                // FL
+    u8* pr = p + (kSamples + i) * 4;   // FR
+    float vl = ReadBeF32(pl) + l;
+    float vr = ReadBeF32(pr) + r;
+    if (vl > 1.0f) vl = 1.0f;
+    if (vl < -1.0f) vl = -1.0f;
+    if (vr > 1.0f) vr = 1.0f;
+    if (vr < -1.0f) vr = -1.0f;
+    WriteBeF32(pl, vl);
+    WriteBeF32(pr, vr);
+  }
+  if (pos + n >= frames) {
+    g_walkout_ready.store(false, std::memory_order_release);
+    if (g_walkout_active.exchange(false, std::memory_order_acq_rel)) {
+      REXLOG_INFO("MOD CHAR: walkout song finished after {} frames", frames);
+    }
+  } else {
+    g_walkout_pos.store(pos + n, std::memory_order_relaxed);
+  }
+}
+
 REX_HOOK_RAW(__imp__XAudioSubmitRenderDriverFrame) {
   MixSetBreakIntoFrame(base, ctx.r4.u32);
+  MixWalkoutIntoFrame(base, ctx.r4.u32);
   static PPCFunc* s_submit = nullptr;
   if (!s_submit) {
     for (const auto& entry : rex::kernel::GetExports(rex::kernel::ExportModule::kXboxkrnl)) {
@@ -3552,6 +4562,7 @@ REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
   if (g_set_break_active.load(std::memory_order_acquire)) {
     StopSetBreakSong("next set");
   }
+  StopWalkoutSong("match play");
   const bool exp = ExperimentEnabled();
   const bool trace = exp && std::getenv("PDC_ONLINE_TRACE") != nullptr;
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
@@ -3649,6 +4660,7 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
 // song, so leaving the match during the cutscene doesn't leave it playing over the menu.
 REX_DETOUR(sub_8224C960, void, (PPCContext& ctx)) {
   StopSetBreakSong("music reset");
+  StopWalkoutSong("music reset");
   TvLogoSetActive(false);
   original(ctx);
 }
@@ -3667,6 +4679,7 @@ REX_DETOUR(sub_82379E08, void, (PPCContext& ctx)) {
     if (base[0x82853241] != 0) {
       StopSetBreakSong("match over");
     } else {
+      StopWalkoutSong("set break");
       StartSetBreakSong();
     }
   }
