@@ -3609,6 +3609,9 @@ std::vector<float> g_song_pcm;  // interleaved stereo, 48 kHz
 std::atomic<size_t> g_song_pos{0};
 std::atomic<bool> g_song_ready{false};
 std::atomic<bool> g_set_break_active{false};
+std::atomic<bool> g_song_is_match_end{false};
+std::atomic<bool> g_match_end_announced{false};
+std::atomic<bool> g_in_stats_music_transition{false};
 std::string g_song_loaded_path;
 
 std::filesystem::path HookExecutableDir() {
@@ -3766,7 +3769,7 @@ bool LoadWav48kStereo(const char* path, std::vector<float>& out) {
   return true;
 }
 
-void StartSetBreakSong() {
+void StartSetBreakSong(const char* context = "set break", bool match_end = false) {
   const char* path = SetBreakSongPath();
   if (!path) {
     return;
@@ -3782,6 +3785,7 @@ void StartSetBreakSong() {
       std::lock_guard<std::mutex> lock(g_song_mutex);
       g_song_pcm = std::move(pcm);
       g_song_pos.store(0);
+      g_song_is_match_end.store(match_end);
       g_song_ready.store(true);
       g_set_break_active.store(true);
     }
@@ -3791,19 +3795,27 @@ void StartSetBreakSong() {
     {
       std::lock_guard<std::mutex> lock(g_song_mutex);
       g_song_pos.store(0);
+      g_song_is_match_end.store(match_end);
       g_song_ready.store(true);
       g_set_break_active.store(true);
     }
   }
-  REXLOG_INFO("MOD SETBREAK: playing '{}' (set break)", path);
+  REXLOG_INFO("MOD SETBREAK: playing '{}' ({})", path, context);
 }
 
 void StopSetBreakSong(const char* reason) {
   if (!g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
+    g_song_is_match_end.store(false, std::memory_order_release);
     return;
   }
   g_song_ready.store(false, std::memory_order_release);
+  g_song_is_match_end.store(false, std::memory_order_release);
   REXLOG_INFO("MOD SETBREAK: stopped after {} frames ({})", g_song_pos.load(), reason);
+}
+
+bool MatchEndSongActive() {
+  return g_set_break_active.load(std::memory_order_acquire) &&
+         g_song_is_match_end.load(std::memory_order_acquire);
 }
 
 void MixSetBreakIntoFrame(u8* base, u32 samples_ptr) {
@@ -3816,13 +3828,18 @@ void MixSetBreakIntoFrame(u8* base, u32 samples_ptr) {
   }
   constexpr size_t kSamples = 256;
   const size_t frames = g_song_pcm.size() / 2;
-  const size_t pos = g_song_pos.load(std::memory_order_relaxed);
+  const bool loop = g_song_is_match_end.load(std::memory_order_acquire);
+  size_t pos = g_song_pos.load(std::memory_order_relaxed);
   if (pos >= frames) {
-    g_song_ready.store(false, std::memory_order_release);
-    if (g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
-      REXLOG_INFO("MOD SETBREAK: finished after {} frames", frames);
+    if (loop) {
+      pos = 0;
+    } else {
+      g_song_ready.store(false, std::memory_order_release);
+      if (g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
+        REXLOG_INFO("MOD SETBREAK: finished after {} frames", frames);
+      }
+      return;
     }
-    return;
   }
   const size_t n = (frames - pos) < kSamples ? (frames - pos) : kSamples;
   u8* p = base + samples_ptr;
@@ -3841,9 +3858,13 @@ void MixSetBreakIntoFrame(u8* base, u32 samples_ptr) {
     WriteBeF32(pr, vr);
   }
   if (pos + n >= frames) {
-    g_song_ready.store(false, std::memory_order_release);
-    if (g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
-      REXLOG_INFO("MOD SETBREAK: finished after {} frames", frames);
+    if (loop) {
+      g_song_pos.store(0, std::memory_order_relaxed);
+    } else {
+      g_song_ready.store(false, std::memory_order_release);
+      if (g_set_break_active.exchange(false, std::memory_order_acq_rel)) {
+        REXLOG_INFO("MOD SETBREAK: finished after {} frames", frames);
+      }
     }
   } else {
     g_song_pos.store(pos + n, std::memory_order_relaxed);
@@ -5012,20 +5033,57 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
   }
 }
 
+void BeginMatchEndSong() {
+  if (g_match_end_announced.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  StopWalkoutSong("match end");
+  StartSetBreakSong("match end", true);
+}
+
 // The title's dynamic-music reset (called on level/menu transitions) also ends a set-break
-// song, so leaving the match during the cutscene doesn't leave it playing over the menu.
+// or match-end song, so leaving the match/results doesn't leave it playing over the menu.
+// The one exception is the results-screen music setup below, where the match-end song is
+// intentionally kept alive over the final score screen.
 REX_DETOUR(sub_8224C960, void, (PPCContext& ctx)) {
   if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
-  StopSetBreakSong("music reset");
+  const bool preserve_match_end =
+      g_in_stats_music_transition.load(std::memory_order_acquire) && MatchEndSongActive();
   StopWalkoutSong("music reset");
+  if (preserve_match_end) {
+    REXLOG_INFO("MOD SETBREAK: keeping match-end song across results music transition");
+  } else {
+    StopSetBreakSong("music reset");
+    g_match_end_announced.store(false, std::memory_order_release);
+  }
   TvLogoSetActive(false);
   original(ctx);
 }
 
+// Results screen music setup (sub_8235D750) checks for the game's PDCDarts_Stats track,
+// resets dynamic music and starts it. While the match-end song is active we let the reset
+// run but keep our song playing and skip starting PDCDarts_Stats so the two don't overlap.
+REX_DETOUR(sub_8235D750, void, (PPCContext& ctx, u32 flag)) {
+  const bool preserve = MatchEndSongActive();
+  if (preserve) g_in_stats_music_transition.store(true, std::memory_order_release);
+  original(ctx, flag);
+  if (preserve) g_in_stats_music_transition.store(false, std::memory_order_release);
+}
+
+REX_DETOUR(sub_8224CA18, void, (PPCContext& ctx, u32 music_id)) {
+  constexpr u32 kResultsMusicId = 0x33A8ED25u;  // hash31("PDCDarts_Stats")
+  if (music_id == kResultsMusicId &&
+      g_in_stats_music_transition.load(std::memory_order_acquire) && MatchEndSongActive()) {
+    REXLOG_INFO("MOD SETBREAK: skipping results music while match-end song plays");
+    return;
+  }
+  original(ctx, music_id);
+}
+
 // Set/match evaluator: called from the leg-win handler after updating the score counters.
-// When the per-player set counts increase (a set was just won), start the between-sets song
-// unless this set ended the match. leg counters (0x82853494/98) are reset here as well;
-// sets (0x828534A4/A8), match-over flag 0x82853241.
+// When the per-player set counts increase (a set was just won), start the between-sets song,
+// or the match-end song if this set ended the match. leg counters (0x82853494/98) are reset
+// here as well; sets (0x828534A4/A8), match-over flag 0x82853241.
 REX_DETOUR(sub_82379E08, void, (PPCContext& ctx)) {
   TvLogoSetActive(true);
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
@@ -5034,11 +5092,22 @@ REX_DETOUR(sub_82379E08, void, (PPCContext& ctx)) {
   const u32 sets_after = ReadBe32(base, 0x828534A4) + ReadBe32(base, 0x828534A8);
   if (sets_after > sets_before) {
     if (base[0x82853241] != 0) {
-      StopSetBreakSong("match over");
+      BeginMatchEndSong();
     } else {
       StopWalkoutSong("set break");
-      StartSetBreakSong();
+      StartSetBreakSong("set break", false);
     }
+  }
+}
+
+// Alternate match-over path used by party/other game modes: watch the match-over flag
+// transition 0 -> 1 and start the same match-end song (guard avoids double starts).
+REX_DETOUR(sub_82329908, void, (PPCContext& ctx, u32 a, u32 b, u32 c)) {
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  const u8 was_over = base[0x82853241];
+  original(ctx, a, b, c);
+  if (was_over == 0 && base[0x82853241] != 0) {
+    BeginMatchEndSong();
   }
 }
 
@@ -5145,6 +5214,7 @@ REX_DETOUR(sub_823BC290, u32, (PPCContext& ctx, u32 handle)) {
 // Match initialization: reset per-match stats and apply party/tournament config overrides.
 REX_DETOUR(sub_82379228, void, (PPCContext& ctx, u32 config)) {
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  g_match_end_announced.store(false, std::memory_order_release);
   if (ExperimentEnabled() && ServerMode()) {
     ResetMatchStats();
     ApplyOnlineConfigOverrides(base);
@@ -5155,6 +5225,7 @@ REX_DETOUR(sub_82379228, void, (PPCContext& ctx, u32 config)) {
 
 REX_DETOUR(sub_823794A0, void, (PPCContext& ctx, u32 obj)) {
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  g_match_end_announced.store(false, std::memory_order_release);
   if (ExperimentEnabled() && ServerMode()) {
     ResetMatchStats();
   }

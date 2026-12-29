@@ -6,12 +6,12 @@ unpacked and catalogued, and `tools/pdcmod.py` creates and edits mods (CLI + wiz
 `docs/MODS_TOOLKIT.md`). Verified on the running game: text edits in the main menu,
 swapping a character model between slots, replacing the dartboard in an arena (textures and
 model/material swap), custom dartboard/arena/surround/scoreboard texture imports, a custom
-between-sets song driven by `mod.json`, a top-right TV-channel watermark overlay during
-matches, and genuinely new playable roster characters (`characters.json` + `Chars/<prefix>*`
-overlays: real roster entries with custom shirt texture and walkout PCM WAV, usable offline
-and online). The built-in between-sets track ("Chase the Sun") is now a default game feature:
-it plays during set breaks without requiring any mod, offline and online. Gameplay/table mods
-(extra arenas) are understood and scoped below.
+set-break / match-end song driven by `mod.json`, a top-right TV-channel watermark overlay
+during matches, and genuinely new playable roster characters (`characters.json` +
+`Chars/<prefix>*` overlays: real roster entries with custom shirt texture and walkout PCM
+WAV, usable offline and online). The built-in track ("Chase the Sun") is now a default game
+feature: it plays during set breaks and when a match ends without requiring any mod, offline
+and online. Gameplay/table mods (extra arenas) are understood and scoped below.
 
 Everything here was derived from our own copy of the game (`default.xex` + assets). No game
 files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/` are ignored.
@@ -38,15 +38,18 @@ files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/`
 - `PDC_DUMP_IMAGE=<file>` dumps the loaded 0x82000000-0x828E0000 XEX image (9,306,112 bytes)
   for offline table/string analysis. It is a diagnostic-only hook.
 - A mod's `mod.json` can set `"set_break_song": "audio/setbreak.wav"` (written by
-  `pdcmod song-setbreak`) to override the built-in between-sets song. The loader resolves
-  it relative to the first active mod that declares it and exports `PDC_SET_BREAK_SONG`
-  before guest launch. An existing `PDC_SET_BREAK_SONG` environment variable wins (the old
-  `PDC_180_SONG` env var and `"180_song"` manifest key are still accepted as aliases).
-- Built-in between-sets song: when no env or mod override is present, the game looks for
-  `chasethesun.wav` next to the executable (bundled in the release's `payload\` and copied
-  to the install root by the launcher), in `audio\`, or under the game/assets tree/current
-  working directory. If found, it is used automatically with no `mods/` folder required.
-  Log line on startup: `MOD SETBREAK: using built-in between-sets song -> ...`.
+  `pdcmod song-setbreak`) to override the built-in set-break / match-end song. The loader
+  resolves it relative to the first active mod that declares it and exports
+  `PDC_SET_BREAK_SONG` before guest launch. An existing `PDC_SET_BREAK_SONG` environment
+  variable wins (the old `PDC_180_SONG` env var and `"180_song"` manifest key are still
+  accepted as aliases).
+- Built-in set-break / match-end song: when no env or mod override is present, the game looks
+  for `chasethesun.wav` next to the executable (bundled in the release's `payload\` and
+  copied to the install root by the launcher), in `audio\`, or under the game/assets
+  tree/current working directory. If found, it is used automatically with no `mods/` folder
+  required. It plays once at each set break (stopped by the next set's first dart) and at
+  match end through the final score screen (looping until leaving the results/menu
+  transition). Log line on startup: `MOD SETBREAK: using built-in between-sets song -> ...`.
 - New roster characters: the loader exports the active mod folders in priority order as
   `PDC_MOD_DIRS`; the runtime new-character hook reads `characters.json` from each active
   mod (and the mod's `Chars/`, `audio/` overlays are mounted by the normal VFS overlay).
@@ -287,21 +290,32 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
    over `board_eclipse_prolg{,_nrm,_rel}.tga` inside `Envs/env_03.xbox360` and overlaying
    the raw env file changes the in-arena board to the practice/trainer look
    (`.tools/modboard3/g_057,1s.png`; baseline `.tools/modchar/g_059,1s.png`).
-4. **Between-sets song (built-in feature)**: `pdc_protour_hooks.cpp` contains a host-side
-   music player with a built-in default track (`chasethesun.wav`, shipped next to the
-   game executable in the release payload). `PDC_SET_BREAK_SONG=<pcm wav>` (or `mod.json`'s
-   `"set_break_song"` via `pdcmod song-setbreak`) overrides the built-in track. Any
-   8/16-bit PCM or 32-bit float WAV (resampled to 48 kHz stereo) is mixed into the
-   title's own audio frames in a `__imp__XAudioSubmitRenderDriverFrame` hook. The
-   set/match evaluator (`sub_82379E08`) notices when a player's set count increases; if
-   the match is not over, the song starts from the beginning for the break. It stops when
-   the next set's first dart is scored (`sub_82382AD0`), when it reaches EOF, or on a
-   dynamic-music reset (`sub_8224C960`). Verified via `mod.json` and in an online match:
-   log shows `MOD SETBREAK: loaded ...`, `playing ...` after the set win and
-   `stopped after N frames (next set)` on the following set. The same hooks run on both
-   clients in online matches, so both sides play the break track. This bypasses XMA2
-   entirely for custom music; `PDC_ONLINE_TEST_PLAY=host0sets` shortens an automated
-   match to two single-leg sets for testing.
+4. **Set-break / match-end song (built-in feature)**: `pdc_protour_hooks.cpp` contains a
+   host-side music player with a built-in default track (`chasethesun.wav`, shipped next to
+   the game executable in the release payload). `PDC_SET_BREAK_SONG=<pcm wav>` (or
+   `mod.json`'s `"set_break_song"` via `pdcmod song-setbreak`) overrides the built-in track.
+   Any 8/16-bit PCM or 32-bit float WAV (resampled to 48 kHz stereo) is mixed into the
+   title's own audio frames in a `__imp__XAudioSubmitRenderDriverFrame` hook.
+   - **Set breaks:** the set/match evaluator (`sub_82379E08`) notices when a player's set
+     count increases; if the match is not over, the song starts from the beginning for the
+     break. It stops when the next set's first dart is scored (`sub_82382AD0`), when it
+     reaches EOF, or on a dynamic-music reset (`sub_8224C960`).
+   - **Match end:** when the same evaluator sees the match-over flag (`0x82853241`) set (a
+     second watch on the alternate match-over path `sub_82329908` covers party/other game
+     modes), the song starts from the beginning with `(match end)` instead of being
+     suppressed. On the results-screen music setup (`sub_8235D750`), the dynamic-music
+     reset is allowed to run but does not stop our song, and the game's own results track
+     (`PDCDarts_Stats`, hash `0x33A8ED25`, started through `sub_8224CA18`) is skipped while
+     the match-end song is active. The song loops on the Final Score screen until the player
+     leaves (music reset outside the results transition) or starts a new match.
+   Verified via `mod.json` and in an online match (set break) and offline (match end):
+   log shows `MOD SETBREAK: loaded ...`, `playing ... (set break)` / `playing ... (match end)`,
+   `keeping match-end song across results music transition`,
+   `skipping results music while match-end song plays`, and `stopped after N frames (...)`
+   when leaving results or starting the next set. The same hooks run on both clients in
+   online matches, so both sides play the track. This bypasses XMA2 entirely for custom
+   music; `PDC_ONLINE_TEST_PLAY=host0sets` shortens an automated match to two single-leg sets
+   and `host0fast` to one set for testing.
 5. **Dartboard textures & model**: `pdcmod texture-set` imported a custom 2048x2048 DXT5
    diffuse (`board_eclipse_prolg.tga`, purple face + yellow "PDC MOD" text) and it rendered
    in match (`.tools/custom_run/screen_game1.png`, `.tools/showcase_run/screen_game1.png`).
@@ -345,7 +359,7 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 | Scoreboard | Yes (HUD texture) | `GUIMenu/Hud.guiBE` `scorebar_texture.tga` restyles the match HUD panels; names/values are text/UI scripts (`UIMP`/`UIAN`) and not changed by texture edits. Arena `Scoreboard` model and `ae_scores.tga`/`jg_score_01.tga` can be overlaid the same way. Verified HUD texture. |
 | TV channel logo (top-right, matches) | Yes (host overlay) | Mod manifest `"tv_logo"` / `PDC_TV_LOGO` draws a PNG/JPG/BMP watermark in a click-through layered window during matches/walk-ons (hidden in menus); works offline and online, borderless/windowed. Verified. |
 | New walkout songs | Yes (per new character, PCM) | For existing pros, `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable and swapping an existing XMA2 track works; truly new XMA2 audio needs an Xbox encoder. New roster characters can instead use `pdcmod character-song MOD ID file.wav` (PCM/float WAV, resampled to 48 kHz stereo) mixed host-side during their walk-in; the default walk-in track is suppressed on that client. `sub_82342228` (DMT selection) is hooked and the walk-in lifecycle (`sub_82327F38`) stops the track when the walkout ends. **Longer walkouts / more shots:** the runtime patches `Walkon_1` in `Envs/env_01..07.xbox360` to add +12 s per player and 6 extra camera cuts by default (existing cutscene cameras; `PDC_WALKOUT_EXTEND` seconds overrides, `0` disables; a mod-shipped env asset takes precedence). Verified offline with custom characters and stock pros; custom WAVs keep playing through the extension. |
-| Between-sets song | Built-in | Built-in default track ("Chase the Sun", `chasethesun.wav` next to the exe/payload) with no mod needed; a mod/env can still override it. Hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues, and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (48 kHz stereo) into the 6-channel float output frame during the break. The next set's first scored dart (`sub_82382AD0`) stops it. Works offline and in online matches. See proof of concept 4. |
+| Set-break / match-end song | Built-in | Built-in default track ("Chase the Sun", `chasethesun.wav` next to the exe/payload) with no mod needed; a mod/env can still override it. Hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues and detects the match-over flag for the match-end play; `sub_82329908` watches the alternate match-over path for party/other modes. `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (48 kHz stereo) into the 6-channel float output frame. Between sets, the next set's first scored dart (`sub_82382AD0`) stops it. At match end it plays from the winning dart through the Final Score screen, keeps playing across the results-music transition (`sub_8235D750`) while skipping the game's `PDCDarts_Stats` track (`sub_8224CA18` id hash `0x33A8ED25`), and loops until leaving the results/menu transition (music reset `sub_8224C960`). Works offline and in online matches. Verified offline match-end, including leaving results via Continue. See proof of concept 4. |
 | New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
 
 ### Caveats / open questions

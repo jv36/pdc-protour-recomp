@@ -199,7 +199,7 @@ python tools\pdcmod.py wizard
 | `fmv-swap MOD NAME FILE.bik` | Replace `FMV/NAME.bik` (e.g. `OG_logo`, `PDC_logo`, `Redoubt`). |
 | `song-swap MOD TARGET_STREAM SOURCE_STREAM` | Rebuild `StreamingSounds.asrBE` with TARGET's payload replaced by another existing stream's audio (no XMA2 encoder needed). |
 | `song-import MOD TARGET_STREAM FILE.wav` | Replace a streaming entry with an external XMA2 WAV (`fmt` tag 0x0166). |
-| `song-setbreak MOD FILE.wav` | Copy a PCM/float WAV into the mod (`audio/setbreak.wav`) and set `"set_break_song"` in `mod.json`. This overrides the built-in "Chase the Sun" break track for that mod; the game loader passes it to the between-sets hook automatically. It plays on the break after each won set while another set remains, stopping when the next set begins. (`song-180` remains as a legacy CLI alias.) |
+| `song-setbreak MOD FILE.wav` | Copy a PCM/float WAV into the mod (`audio/setbreak.wav`) and set `"set_break_song"` in `mod.json`. This overrides the built-in "Chase the Sun" track for that mod; the game loader passes it to the set-break / match-end hook automatically. It plays on the break after each won set while another set remains (stopping when the next set begins), and also at match end from the winning dart through the Final Score screen (looping until you leave results, replacing the game's stats music while active). (`song-180` remains as a legacy CLI alias.) |
 
 Global options: `--game DIR`, `--mods-dir DIR`, `--no-cache`.
 
@@ -329,7 +329,7 @@ Tabs:
     body/skin/hair/eyeball/texture choices before testing in-game, not as a mesh editor.
 - **Audio** - list all 38 streams in `StreamingSounds.asrBE`, swap a target stream's audio with
   another existing stream, import an XMA2 WAV into a stream, and set a custom PCM/float WAV as
-  the between-sets song (writes `audio/setbreak.wav` + `mod.json`).
+  the set-break / match-end song (writes `audio/setbreak.wav` + `mod.json`).
 
 Run from the repo (Python + toolkit found automatically):
 
@@ -464,8 +464,9 @@ reports errors from the toolkit in the footer.
 
 - Streaming walkout songs and SFX still need XMA2 audio for the engine's normal mixer;
   `song-swap` reuses existing XMA2 streams, `song-import` needs an XMA2 encoder. The
-  between-sets song path is different: it mixes PCM in the host hook, so any PCM/float WAV
-  works (it plays once per set break and is cut off when the next set starts).
+  set-break / match-end song path is different: it mixes PCM in the host hook, so any
+  PCM/float WAV works (it plays once per set break and is cut off when the next set starts,
+  and plays/loops at match end across the results screen until you leave).
 - `character-swap` swaps the model + walk-in animation only. Names/trivia/portraits live
   in `Text/Menu` and `GUIMenu/Front_End.guiBE`; darts are separate `Darts/*.asrBE` files.
   All can be overlaid manually or extended with new toolkit commands later.

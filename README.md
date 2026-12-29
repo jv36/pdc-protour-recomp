@@ -60,8 +60,10 @@ For now, fully working:
   cameras); `PDC_WALKOUT_EXTEND` seconds overrides the extension (`0` disables; clamped
   0..30), and a mod's own env asset still takes precedence. Works for stock pros and for
   custom characters with their custom walkout songs
-- built-in **Chase the Sun** between-sets music track (shipped in the release payload; plays
-  automatically on set breaks offline and online, with mod/env overrides still supported)
+- built-in **Chase the Sun** music track (shipped in the release payload; plays
+  automatically on set breaks and at match end, looping on the Final Score screen until you
+  leave, offline and online; replaces the results-screen music while it plays, and
+  mod/env overrides are still supported)
 
 Two code-level fixes were needed to get here (both are in the project, see below):
 a `setjmp`/`longjmp` pair for codegen, and the ROV render-target path for the lighting.
@@ -231,7 +233,7 @@ Real Xbox controllers also work through the SDL3 and XInput HID drivers.
 The **Releases** page provides a Windows release zip (`PDCProTourRecomp-v0.1.3-win64.zip`,
 ~138 MB). It contains **no game data**: `PDCLauncher.exe`, `PDCModCreator.exe`, the recompiled
 game runtime (`payload\pdc_protour.exe` + ReXGlue/SDL3 DLLs + `extract-xiso`), the bundled
-`payload\chasethesun.wav` between-sets track and the mod toolkit under `tools\`. You still
+`payload\chasethesun.wav` set-break / match-end track and the mod toolkit under `tools\`. You still
 need your own Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
 
 1. Unzip the release anywhere and run `PDCLauncher.exe`.
