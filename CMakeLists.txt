@@ -23,9 +23,9 @@ add_library(pdc_protour_common OBJECT ${PDCPROTOUR_HOST_SOURCES})
 rexglue_setup_host_library(pdc_protour_common)
 
 if (WIN32)
-  add_executable(pdc_protour WIN32 src/main.cpp src/gui_patch.cpp)
+  add_executable(pdc_protour WIN32 src/main.cpp src/gui_patch.cpp src/walkout_patch.cpp)
 else ()
-  add_executable(pdc_protour src/main.cpp src/gui_patch.cpp)
+  add_executable(pdc_protour src/main.cpp src/gui_patch.cpp src/walkout_patch.cpp)
 endif ()
 
 rexglue_setup_target(pdc_protour)

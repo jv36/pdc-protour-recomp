@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -915,8 +916,9 @@ def _find_shirt_diffuse(data: bytes | bytearray) -> asura.RscfRef:
             continue
         name = bytes(data[name_start:end]).decode("latin1")
         low = name.replace("/", "\\").lower()
-        if "\\genericshirts\\" in low:
-            if low.endswith(("_n.tga", "_nd.tga", "_mask.tga")):
+        basename = low.rsplit("\\", 1)[-1]
+        if "\\genericshirts\\" in low or basename.startswith("ae_shirt_"):
+            if low.endswith(("_n.tga", "_nd.tga", "_mask.tga", "_t.tga")):
                 continue
             name_len = (end - name_start + 1 + 3) & ~3
             candidates.append(asura.RscfRef(chunk, name, kind, dtype, dsize,
@@ -1031,6 +1033,146 @@ def _rename_archive_asset(raw: bytearray, old_name: str, new_name: str) -> bool:
     return True
 
 
+_CHARACTER_PATH_RE = re.compile(rb"(\\characters\\)([^\\\x00]{1,64})(\\)")
+
+
+def _is_texture_namespace_token(name: str) -> bool:
+    return len(name) >= 5 and name[0] == "z" and all(
+        c in "0123456789abcdef" for c in name[1:])
+
+
+def _texture_namespace_token(prefix: str, directory: str) -> str:
+    """Return a same-length, per-character directory token for an archive texture path.
+
+    The engine indexes embedded character textures by their RSCF resource path and the
+    material table (``MARE``) stores the matching 32-bit name key. Every copied shirt/skin
+    archive originally points at stock directories such as
+    ``\\graphics\\characters\\genericshirts\\...`` or ``\\graphics\\characters\\cust_man_05\\...``.
+    Two custom characters using the same stock shirt/skin variant therefore load textures
+    under the same names and the renderer reuses one of them for both models. Replacing the
+    directory component after ``\\characters\\`` with a deterministic token derived from the
+    character prefix gives each character its own texture namespace. Tokens keep the exact
+    original length so all archive offsets and any embedded path copies stay valid.
+    """
+    if _is_texture_namespace_token(directory):
+        return directory
+    digest = hashlib.sha1(f"{prefix}|{directory.lower()}".encode("ascii")).hexdigest()
+    return "z" + digest[:max(0, len(directory) - 1)]
+
+
+def _texture_lookup_key(resource_name: str) -> int:
+    """Mirror the engine's texture name key: ``\\graphics`` prefix and extension stripped."""
+    rel = resource_name.replace("/", "\\")
+    if rel.lower().startswith("\\graphics\\"):
+        rel = rel[len("\\graphics"):]
+    dot = rel.rfind(".")
+    if dot > rel.rfind("\\"):
+        rel = rel[:dot]
+    return asura.hash31(rel)
+
+
+def _replace_outside_texture_payloads(raw: bytearray, old: bytes, new: bytes) -> None:
+    """Replace a fixed-size value everywhere except inside embedded texture bitmaps."""
+    protected = []
+    for ref in asura.iter_rscf_resources(raw):
+        if ref.kind == 2:
+            protected.append((ref.data_offset, ref.data_offset + ref.data_size))
+    protected.sort()
+    out = bytearray()
+    last = 0
+    for start, end in protected:
+        if start > last:
+            out += bytes(raw[last:start]).replace(old, new)
+        out += raw[start:end]
+        last = end
+    if last < len(raw):
+        out += bytes(raw[last:]).replace(old, new)
+    raw[:] = out
+
+
+def _unique_material_id(prefix: str, old_id: int) -> int:
+    """Derive a stable per-character material ID from a stock material ID."""
+    value = asura.hash31(f"{prefix}|material|{old_id:08x}")
+    if value in (0, 0xFFFFFFFF) or value == old_id:
+        value = (old_id ^ 0x9E3779B9) & 0xFFFFFFFF
+    return value
+
+
+def _archive_material_ids(raw: bytearray) -> list[int]:
+    """Return the material IDs in the archive's MARE table (if any)."""
+    for chunk in asura.iter_chunks(raw):
+        if chunk.name != "MARE":
+            continue
+        body = bytes(raw[chunk.body_offset:chunk.body_end])
+        if len(body) < 4:
+            return []
+        count = struct.unpack_from(">I", body, 0)[0]
+        if count <= 0 or 4 + count * 4 > len(body):
+            return []
+        entry_size = (len(body) - 4) // count
+        if entry_size < 4:
+            return []
+        ids = []
+        for i in range(count):
+            mid = struct.unpack_from(">I", body, 4 + i * entry_size)[0]
+            if mid not in (0, 0xFFFFFFFF):
+                ids.append(mid)
+        return ids
+    return []
+
+
+def _uniquify_archive_textures(raw: bytearray, prefix: str) -> bool:
+    """Namespace embedded ``\\characters\\<dir>\\`` texture paths, MARE keys and material IDs.
+
+    Texture names alone are not enough: every archive copied from the same stock shirt/skin
+    variant also carries the same MARE material ID (stored in the model resource and MARE),
+    so the renderer's material cache would otherwise reuse the first character's material
+    and its diffuse texture for every character using that variant.
+    """
+    old_names = [ref.name for ref in asura.iter_rscf_resources(raw) if ref.kind == 2]
+    old_keys: list[tuple[int, int]] = []
+    for old_name in old_names:
+        def rename_name(match: re.Match[bytes]) -> bytes:
+            old = match.group(2).decode("latin1")
+            token = _texture_namespace_token(prefix, old)
+            if token == old:
+                return match.group(0)
+            return match.group(1) + token.encode("ascii") + match.group(3)
+
+        new_name = _CHARACTER_PATH_RE.sub(rename_name, old_name.encode("latin1")).decode("latin1")
+        if new_name != old_name:
+            old_keys.append((_texture_lookup_key(old_name), _texture_lookup_key(new_name)))
+
+    changed = False
+
+    def repl(match: re.Match[bytes]) -> bytes:
+        nonlocal changed
+        old = match.group(2).decode("latin1")
+        token = _texture_namespace_token(prefix, old)
+        if token == old:
+            return match.group(0)
+        changed = True
+        return match.group(1) + token.encode("ascii") + match.group(3)
+
+    patched = _CHARACTER_PATH_RE.sub(repl, bytes(raw))
+    if changed:
+        raw[:] = patched
+    for old_key, new_key in old_keys:
+        if old_key != new_key:
+            _replace_outside_texture_payloads(
+                raw, struct.pack(">I", old_key), struct.pack(">I", new_key))
+            changed = True
+    if changed:
+        # Remap material IDs only together with the texture namespace so repeated
+        # refreshes / texture imports on an already-migrated archive stay idempotent.
+        for old_mid in _archive_material_ids(raw):
+            new_mid = _unique_material_id(prefix, old_mid)
+            if new_mid != old_mid:
+                _replace_outside_texture_payloads(
+                    raw, struct.pack(">I", old_mid), struct.pack(">I", new_mid))
+    return changed
+
+
 def _copy_character_assets(ctx: GameContext, mod: str, entry: dict,
                            shirt_texture: str | None = None,
                            skin_head_texture: str | None = None,
@@ -1057,7 +1199,9 @@ def _copy_character_assets(ctx: GameContext, mod: str, entry: dict,
     existing = ctx.mod_path(mod) / rel
     if reuse_existing_shirt and not shirt_texture and existing.is_file():
         shirt_raw = bytearray(existing.read_bytes())
-        if _rename_archive_asset(shirt_raw, shirt_name, f"{prefix}_Shirt_01"):
+        changed = _rename_archive_asset(shirt_raw, shirt_name, f"{prefix}_Shirt_01")
+        changed = _uniquify_archive_textures(shirt_raw, prefix) or changed
+        if changed:
             ctx.write_mod_asset(mod, rel, bytes(shirt_raw))
         written.append(rel)
     else:
@@ -1066,6 +1210,7 @@ def _copy_character_assets(ctx: GameContext, mod: str, entry: dict,
         _rename_archive_asset(shirt_raw, shirt_name, f"{prefix}_Shirt_01")
         if shirt_texture:
             _apply_shirt_texture(shirt_raw, shirt_texture)
+        _uniquify_archive_textures(shirt_raw, prefix)
         ctx.write_mod_asset(mod, rel, bytes(shirt_raw))
         written.append(rel)
     # Skin archive (head/arms mesh, face and skin textures). It is only written when
@@ -1083,7 +1228,9 @@ def _copy_character_assets(ctx: GameContext, mod: str, entry: dict,
             skin_existing.unlink()
     elif reuse_existing_skin and not has_new_skin_texture and skin_existing.is_file():
         skin_raw = bytearray(skin_existing.read_bytes())
-        if _rename_archive_asset(skin_raw, skin_asset, custom_skin_name):
+        changed = _rename_archive_asset(skin_raw, skin_asset, custom_skin_name)
+        changed = _uniquify_archive_textures(skin_raw, prefix) or changed
+        if changed:
             ctx.write_mod_asset(mod, skin_rel, bytes(skin_raw))
         written.append(skin_rel)
     else:
@@ -1102,6 +1249,7 @@ def _copy_character_assets(ctx: GameContext, mod: str, entry: dict,
         if skin_arms_texture:
             _apply_skin_texture(skin_raw, "arms", skin_arms_texture)
             changed = True
+        changed = _uniquify_archive_textures(skin_raw, prefix) or changed
         if changed:
             ctx.write_mod_asset(mod, skin_rel, bytes(skin_raw))
         written.append(skin_rel)
@@ -1265,10 +1413,38 @@ def set_character_skin_texture(ctx: GameContext, mod: str, char_id: str, part: s
         skin_raw = bytearray(ctx.read_asset_raw(src_rel))
         _rename_archive_asset(skin_raw, entry["skin_asset"], f"{prefix}_Skin_01")
     _apply_skin_texture(skin_raw, part, image_path)
+    _uniquify_archive_textures(skin_raw, prefix)
     ctx.write_mod_asset(mod, rel, bytes(skin_raw))
     entry[f"skin_{part}_texture"] = Path(image_path).name
     save_characters(ctx, mod, data)
     return rel
+
+
+def refresh_character_assets(ctx: GameContext, mod: str,
+                             char_id: str | None = None) -> tuple[list[dict], list[str]]:
+    """Rebuild a character's copied Chars archives in place (migrates older mods).
+
+    Preserves existing shirt/skin textures while regenerating the per-character texture
+    namespace, MARE texture keys and material IDs. Useful for mods created before those
+    fixes: the game can then show two characters sharing a stock shirt/skin variant.
+    """
+    data = load_characters(ctx, mod)
+    if not data["characters"]:
+        raise ToolkitError(f"no new characters in mod '{mod}' ({CHAR_MANIFEST_FILE})")
+    if char_id is not None:
+        entry = _find_character(data, char_id)
+        if entry is None:
+            raise ToolkitError(f"character '{char_id}' not found in {CHAR_MANIFEST_FILE}")
+        targets = [entry]
+    else:
+        targets = list(data["characters"])
+    written: list[str] = []
+    for entry in targets:
+        if not entry.get("prefix"):
+            raise ToolkitError(f"character '{entry.get('id')}' has no prefix")
+        written += _copy_character_assets(
+            ctx, mod, entry, reuse_existing_shirt=True, reuse_existing_skin=True)
+    return targets, written
 
 
 def set_character_walkout_song(ctx: GameContext, mod: str, char_id: str,

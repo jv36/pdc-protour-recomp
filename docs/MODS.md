@@ -60,10 +60,32 @@ files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/`
   Stock shirt and skin keys are redirected to the character's `<prefix>_Shirt_01` /
   `<prefix>_Skin_01` archives (name lookup `sub_82329D58`, resource lookup `sub_8213DFF0`);
   embedded model names inside the copied shirt/skin archives are rewritten to the prefix
-  name so the redirect resolves to the modded resource. Non-custom skin characters use their
-  stock tone directly; custom skin archives take a free stock `(body, skin)` slot (3 per body,
-  non-custom characters reserve their exact tone first). Characters without a free slot log
-  `no free skin slot ... custom skin texture skipped` and fall back to a stock tone.
+  name so the redirect resolves to the modded resource. Because several custom characters
+  can share one stock shirt/skin variant, the toolkit also gives each copied shirt/skin
+  archive a unique same-length directory token under `\characters\<token>\...`, rewrites the
+  matching RSCF texture paths and `MARE` texture lookup keys (`hash31` of the path without
+  `\graphics` and extension), and derives unique per-character material IDs in both the
+  model payload and `MARE`. Without all three the renderer's texture/material cache serves
+  one character's shirt/skin to others using the same stock variant. Older mods created
+  before this fix can be migrated in place with
+  `pdcmod character-refresh MOD [ID]` (or by re-saving in Mod Creator / re-running
+  `character-add`), which preserves existing custom textures. Non-custom skin characters use
+  their stock tone directly; custom skin archives take a free stock `(body, skin)` slot (3
+  per body, non-custom characters reserve their exact tone first). Characters without a
+  free slot log `no free skin slot ... custom skin texture skipped` and fall back to a
+  stock tone.
+- Extended walkouts: the player entrance is an environment cutscene (`Walkon_1` in
+  `Envs/env_01..07.xbox360`). The runtime mounts a lazy read-only VFS provider *below* the
+  mod overlays that decompresses each env on first open, extends `Walkon_1` by **+12 s per
+  player** by default, moves its fade/end events to the new end, updates the `CUTS` event
+  count, and inserts **6 extra camera-cut events** cycling through existing cutscene
+  cameras (`Handcam`, `Crowdcam1`, `walkcam`, `Camera 0`, `Stagecam1`, `Flycam1`), then
+  caches the patched archive in memory. `PDC_WALKOUT_EXTEND=<seconds>` changes the
+  extension (`0` disables the patch, clamped to `0..30`). Because the provider is mounted
+  before the mods, a mod that ships its own `Envs/env_XX.xbox360` still wins. Works for
+  stock pros and custom characters; custom PCM walkout songs keep playing until the
+  extended walk-in ends. Log lines: `mods: walkout cutscene extension enabled (+Ns per
+  player)` and `mods: walkout cutscene extended in env_03.xbox360 (+12s, +6 camera cuts)`.
 - Log line on startup: `mods: enabled '<name>' (<path>)` (plus
   `mods: set-break song from ...`, `MOD CHAR: N new character definition(s) loaded` with
   body/skin/hair/eyes/shirt/skin slot per character, ...).
@@ -143,7 +165,12 @@ same Xbox format if you need a prebuilt tool. Unpacked assets live in `.tools/un
   `Hair_Male_00..16` (`00` empty/bald) / `Fem_Hair_01..15`, eyeballs
   `Cust_Man_eyeball_01..04` / `Cust_Fem_eyeball_01..04`; the custom appearance glasses table
   is empty. Shirt/skin archives carry the model name in four places (RSCF model resource +
-  `HSKN`/`HMPT`/`HSBB`); `pdcmod` rewrites those in copied character archives.
+  `HSKN`/`HMPT`/`HSBB`); `pdcmod` rewrites those in copied character archives. They also
+  embed stock texture RSCF paths (`\graphics\characters\genericshirts\ae_shirt_01.tga`,
+  `\graphics\characters\cust_man_05\...` etc.) and a `MARE` table with 32-bit texture keys
+  (`hash31` of the path minus `\graphics` prefix and extension) and material IDs; copied
+  archives are namespaced per character so the engine's texture/material caches do not
+  collide between characters sharing a stock variant.
   PlayerSelect/Results portraits use `GUIMenu/Front_End.guiBE` (also embedded in
   `InGame.guiBE` and `loader.guiBE`) texture
   `\graphics\2010_menus\player_select\player_select_texture_nextgen.tga` (2048x1024 DXT1,
@@ -311,13 +338,13 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 |---|---|---|
 | Text / menu labels / dialogue text | Yes | Edit raw HTXT (keys hashed with `hash31`); keys and English text parsed (`Menu_En`: 1234 entries). |
 | Reskin/replace a character (model, textures, walk-in, darts, song) | Yes | Override `Chars/<slot>.asrBE`, `<slot>_Walkin.asrBE`, `Darts/<dart>.asrBE`, `Misc/Common.asrBE` name text, `Text/Menu` and DYMC/stream entries. Verified slot swap. |
-| Add a brand-new playable character | Yes (runtime roster hook + mod) | `pdcmod character-add MOD ID --first ... --last ... [--body ...] [--skin 01..03] [--hair ...] [--eyeball 01..04] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--walkout WAV]` (or Mod Creator **Characters** tab) appends cloned `dplr` entries to the runtime roster before the 8 save custom slots, so they show in PlayerSelect and the online Personal Settings character list like default pros. Each uses one of the 8 in-game custom body models (`Cust_Man_00..05`, `Cust_Fem_00..01`), stock skin tone/hair/eyeball assets, a stock shirt variant as mesh base and a unique 11-char prefix with `<prefix>.asrBE`, `<prefix>_Walkin.asrBE`, `<prefix>_Shirt_01.asrBE` and optionally `<prefix>_Skin_01.asrBE`. Head/face and arms diffuses, shirt diffuse and walkout WAV are replaceable; model geometry is not editable (body/head/arms/shirt meshes are stock copies). **Player-select portraits:** `pdcmod character-portrait MOD ID [IMAGE]` (or the Mod Creator portrait section; auto-updates on save/texture import) embeds a generated headshot/custom image into blank PlayerSelect atlas cells and the runtime redirects the portrait UVs, so the big card and character squares show the character's face (up to 9 portrait characters per mod). **Shirt designer:** the Mod Creator has an embedded 1024x1024 shirt texture editor (base tint/colorize/replace, checker/stripes, rectangles/rounded/ellipse/triangle shapes, text, logo images, drag/resize/rotate/opacity, layers) with live character preview/import. Online: both players need the same character mod installed. Verified offline (including custom body appearance/skin textures/hair/eyeballs, portraits and designed shirts) and online (roster, shirt, walkout). |
+| Add a brand-new playable character | Yes (runtime roster hook + mod) | `pdcmod character-add MOD ID --first ... --last ... [--body ...] [--skin 01..03] [--hair ...] [--eyeball 01..04] [--face-texture IMAGE] [--arms-texture IMAGE] [--shirt-texture IMAGE] [--walkout WAV]` (or Mod Creator **Characters** tab) appends cloned `dplr` entries to the runtime roster before the 8 save custom slots, so they show in PlayerSelect and the online Personal Settings character list like default pros. Each uses one of the 8 in-game custom body models (`Cust_Man_00..05`, `Cust_Fem_00..01`), stock skin tone/hair/eyeball assets, a stock shirt variant as mesh base and a unique 11-char prefix with `<prefix>.asrBE`, `<prefix>_Walkin.asrBE`, `<prefix>_Shirt_01.asrBE` and optionally `<prefix>_Skin_01.asrBE`. Copied shirt/skin archives get per-character texture namespaces, `MARE` lookup keys and material IDs, so multiple custom characters using the same stock shirt/skin variant each render their own (custom) textures; older mods can be migrated with `pdcmod character-refresh MOD [ID]` (or re-saving in Mod Creator / `character-add`). Head/face and arms diffuses, shirt diffuse and walkout WAV are replaceable; model geometry is not editable (body/head/arms/shirt meshes are stock copies). **Player-select portraits:** `pdcmod character-portrait MOD ID [IMAGE]` (or the Mod Creator portrait section; auto-updates on save/texture import) embeds a generated headshot/custom image into blank PlayerSelect atlas cells and the runtime redirects the portrait UVs, so the big card and character squares show the character's face (up to 9 portrait characters per mod). **Shirt designer:** the Mod Creator has an embedded 1024x1024 shirt texture editor (base tint/colorize/replace, checker/stripes, rectangles/rounded/ellipse/triangle shapes, text, logo images, drag/resize/rotate/opacity, layers) with live character preview/import. Online: both players need the same character mod installed. Verified offline (including custom body appearance/skin textures/hair/eyeballs, portraits, designed shirts and two custom characters on the same stock shirt) and online (roster, shirt, walkout). |
 | New arena | Asset swap easy; extra slot needs hooks | All 8 env files share the same structure; override `Envs/env_XX.xbox360` + `loadenvX.guiBE` + venue text to replace an arena. New arena index needs patching the env path table at `0x826a53b0` (same-length/new filenames can live in mod overlay) and venue/tournament tables/UI; `Common.asrBE` `dtrn` defines the 7 tournaments. |
 | Updated dartboard | Yes | Replace the diffuse DDS (`board_eclipse_prolg.tga`) with a custom PNG/DDS; swap the three board textures between arenas/trainer; `dartboard-model` swaps the `Board_Pro` payload + `MARE` material entry + trainer textures. Bump/lighting maps stored as `XPR2` are not freely editable. Verified. |
 | Arena backdrop / dartboard surround textures | Yes | Replace same-size DDS DXT1/DXT5 RSCF textures inside `Envs/Env_XX.xbox360` (stage, walls, banners, `env_02/gr_env_02_dartsurround_01.tga`, etc.) via `texture-set`. Verified. |
 | Scoreboard | Yes (HUD texture) | `GUIMenu/Hud.guiBE` `scorebar_texture.tga` restyles the match HUD panels; names/values are text/UI scripts (`UIMP`/`UIAN`) and not changed by texture edits. Arena `Scoreboard` model and `ae_scores.tga`/`jg_score_01.tga` can be overlaid the same way. Verified HUD texture. |
 | TV channel logo (top-right, matches) | Yes (host overlay) | Mod manifest `"tv_logo"` / `PDC_TV_LOGO` draws a PNG/JPG/BMP watermark in a click-through layered window during matches/walk-ons (hidden in menus); works offline and online, borderless/windowed. Verified. |
-| New walkout songs | Yes (per new character, PCM) | For existing pros, `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable and swapping an existing XMA2 track works; truly new XMA2 audio needs an Xbox encoder. New roster characters can instead use `pdcmod character-song MOD ID file.wav` (PCM/float WAV, resampled to 48 kHz stereo) mixed host-side during their walk-in; the default walk-in track is suppressed on that client. `sub_82342228` (DMT selection) is hooked and the walk-in lifecycle (`sub_82327F38`) stops the track when the walkout ends. Verified offline and online. |
+| New walkout songs | Yes (per new character, PCM) | For existing pros, `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable and swapping an existing XMA2 track works; truly new XMA2 audio needs an Xbox encoder. New roster characters can instead use `pdcmod character-song MOD ID file.wav` (PCM/float WAV, resampled to 48 kHz stereo) mixed host-side during their walk-in; the default walk-in track is suppressed on that client. `sub_82342228` (DMT selection) is hooked and the walk-in lifecycle (`sub_82327F38`) stops the track when the walkout ends. **Longer walkouts / more shots:** the runtime patches `Walkon_1` in `Envs/env_01..07.xbox360` to add +12 s per player and 6 extra camera cuts by default (existing cutscene cameras; `PDC_WALKOUT_EXTEND` seconds overrides, `0` disables; a mod-shipped env asset takes precedence). Verified offline with custom characters and stock pros; custom WAVs keep playing through the extension. |
 | Between-sets song | Built-in | Built-in default track ("Chase the Sun", `chasethesun.wav` next to the exe/payload) with no mod needed; a mod/env can still override it. Hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues, and `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (48 kHz stereo) into the 6-channel float output frame during the break. The next set's first scored dart (`sub_82382AD0`) stops it. Works offline and in online matches. See proof of concept 4. |
 | New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
 
@@ -353,8 +380,11 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
   Their body/walk-in/shirt (and optional skin) archives are copies of the game's in-game
   custom body assets written into the mod by the toolkit (no game data is redistributed by
   the project itself), with embedded model names rewritten to `<prefix>_Shirt_01` /
-  `<prefix>_Skin_01`, optional custom shirt/face/arms diffuses and a host-mixed PCM walkout
-  song. Appearance editing means choosing one of the 8 stock body meshes plus skin tone,
+  `<prefix>_Skin_01`, per-character texture path namespaces / `MARE` lookup keys / material
+  IDs (so custom characters sharing a stock shirt or skin variant render their own
+  textures; old mods migrate via `character-refresh`), optional custom shirt/face/arms
+  diffuses and a host-mixed PCM walkout song. Appearance editing means choosing one of the
+  8 stock body meshes plus skin tone,
   stock hair style, stock eyeball asset and painting the face/head, arms and shirt diffuse
   textures; arbitrary vertex/geometry sculpting or new face/body meshes are **not**
   supported (the Asura RSCF model v3 format used here has no public converter yet — see the

@@ -303,6 +303,15 @@ def cmd_song_setbreak(ctx: GameContext, args) -> int:
     return 0
 
 
+def cmd_character_refresh(ctx: GameContext, args) -> int:
+    entries, written = project.refresh_character_assets(ctx, args.mod, args.id or None)
+    for e in entries:
+        print(f"refreshed character assets for '{e['id']}' ({e['prefix']})")
+    for rel in written:
+        print(f"  wrote {ctx.mod_path(args.mod) / rel}")
+    return 0
+
+
 def cmd_character_list(ctx: GameContext, args) -> int:
     entries = project.list_characters(ctx, args.mod)
     if not entries:
@@ -802,6 +811,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("character-list", help="list new roster characters defined in a mod")
     p.add_argument("mod")
     p.set_defaults(func=cmd_character_list)
+
+    p = sub.add_parser("character-refresh",
+                       help="rebuild a character's Chars archives in place (migrates older mods)")
+    p.add_argument("mod")
+    p.add_argument("id", nargs="?", help="optional character id (default: all characters)")
+    p.set_defaults(func=cmd_character_refresh)
 
     p = sub.add_parser("character-add", aliases=["new-character"],
                        help="add or update a genuinely new playable roster character in a mod")

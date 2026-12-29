@@ -59,6 +59,9 @@ python tools\pdcmod.py character-shirt-export my-mod littler shirt_guide.png --o
 python tools\pdcmod.py character-shirt-template shirt_base.png --body Cust_Man_02 --shirt 05
 python tools\pdcmod.py character-portrait my-mod littler
 python tools\pdcmod.py character-song my-mod littler new_walkout.wav
+# migrate an older mod after updates (rebuilds Chars archives, keeps custom textures)
+python tools\pdcmod.py character-refresh my-mod
+python tools\pdcmod.py character-refresh my-mod littler
 ```
 
 Appearance options and limits:
@@ -102,12 +105,26 @@ Appearance options and limits:
 The toolkit copies the base body, walk-in, shirt and (when custom face/arms textures are
 used) skin archives from your own game files into `mods/<mod>/Chars/<prefix>*.asrBE` and
 stores `characters.json` in the mod folder. The embedded model names inside the copied
-shirt/skin archives are rewritten to `<prefix>_Shirt_01` / `<prefix>_Skin_01`, so several
-new characters can safely share the same body and shirt/skin variants. Updating unrelated
-fields preserves existing custom shirt/face/arms textures; changing the body model or skin
-tone clears the custom face/arms textures (the `_Skin_01` archive is removed so the new
-stock tone is used). Characters without custom face/arms textures do not need a skin archive
-and directly use their stock skin tone.
+shirt/skin archives are rewritten to `<prefix>_Shirt_01` / `<prefix>_Skin_01`, and each
+archive gets a unique same-length texture directory token under
+`\characters\<token>\...` with matching RSCF texture paths, `MARE` texture lookup keys and
+per-character material IDs. This lets several new characters safely share the same body
+and shirt/skin variants while each renders its own shirt/skin texture (including custom
+textures on characters using the same stock variant). Mods created before this fix can be
+rebuilt in place with `character-refresh MOD [ID]`, which regenerates the archives while
+preserving existing custom shirt/head/arms textures (re-saving the character in Mod
+Creator / running `character-add` also refreshes them). Updating unrelated fields preserves
+existing custom shirt/face/arms textures; changing the body model or skin tone clears the
+custom face/arms textures (the `_Skin_01` archive is removed so the new stock tone is used).
+Characters without custom face/arms textures do not need a skin archive and directly use
+their stock skin tone.
+
+**Walkout length:** no per-mod setting is required. The runtime extends the arena's
+`Walkon_1` walk-in cutscene by +12 seconds per player with 6 extra camera cuts by default
+for every match (stock pros and custom characters, custom WAVs keep playing until the
+extended walk-in ends). Set the `PDC_WALKOUT_EXTEND` environment variable to a number of
+seconds (`0` disables; clamped to `0..30`) to change it. A mod that ships its own
+`Envs/env_XX.xbox360` still overrides the runtime-patched environment for that arena.
 
 To target the repository's own extracted assets (`C:\pdc-protour\assets` + `mods/`) for
 dev runs (`run.cmd`), pass `--game .` (or set `PDC_GAME_DIR`):
@@ -168,6 +185,7 @@ python tools\pdcmod.py wizard
 | `texture-set MOD ASSET NAME IMAGE [--keep-alpha]` | Replace a texture resource in a mod from a PNG (8-bit non-interlaced RGB/RGBA) or DDS (DXT1/DXT5). The target must be a DDS texture with the same dimensions/format/mip count; `XPR2` maps are read-only. `--keep-alpha` copies the target's original DXT5 alpha blocks into the new texture (so opaque RGB guide PNGs keep wire/rim/gloss masks intact). Works on env files and `GUIMenu/Hud.guiBE` (scorebar). |
 | `character-add MOD ID --first FIRST --last LAST [--nickname ...]` (alias `new-character`) | Add or update a genuinely new playable roster character in a mod (`characters.json`). Options: `--body Cust_Man_00..05/Cust_Fem_00..01`, `--skin 01..03` / `--skin-asset NAME`, `--hair 00..16` / `--hair-asset NAME`, `--eyeball 01..04` / `--eyeball-asset NAME`, `--shirt 01..17`, `--shirt-texture IMAGE`, `--face-texture IMAGE`, `--arms-texture IMAGE` (PNG or matching DXT1/DXT5 DDS), `--walkout WAV`, `--rank`, `--average`, `--weight 14..29`, `--nationality`, `--base-pro`, `--no-activate`. Glasses are not available for new characters (leave `--glasses-asset` empty). Copies the base body/walk-in/shirt archives and, when custom face/arms textures are present, the skin archive to `Chars/<prefix>*.asrBE`, rewriting embedded shirt/skin model names to the character's prefix. Existing custom textures are preserved on unrelated edits; changing body or skin tone clears custom face/arms textures and removes the stale skin archive. Enables the mod unless `--no-activate`. |
 | `character-list MOD` | List the new roster characters defined in a mod with body/skin/hair/eyeballs, shirt, shirt/face texture and walkout song. |
+| `character-refresh MOD [ID]` | Rebuild one or all new characters' `Chars/<prefix>*.asrBE` archives in place while preserving existing custom shirt/face/arms textures. Migrates older mods to the per-character shirt/skin texture namespaces, `MARE` lookup keys and material IDs (fixes two custom characters sharing a stock shirt/skin variant showing the same textures). |
 | `character-shirt MOD ID IMAGE` | Replace a new character's shirt diffuse texture from a PNG (same size as the base diffuse, e.g. 1024x1024) or matching DXT1/DXT5 DDS; rebuilds `Chars/<prefix>_Shirt_01.asrBE` while keeping any custom skin archive. |
 | `character-shirt-export MOD ID OUT [--opaque]` | Export the character's current shirt diffuse as an editing-guide PNG (RGBA by default, `--opaque` drops alpha) or raw `.dds`. |
 | `character-skin-texture MOD ID {head\|arms} IMAGE` | Replace a new character's head/face (`head`) or arms (`arms`) diffuse texture from a PNG (same size as the base diffuse, typically 1024x1024) or matching DXT1/DXT5 DDS. Creates or updates `Chars/<prefix>_Skin_01.asrBE` and preserves the other skin part and existing shirt texture. |
@@ -381,6 +399,24 @@ reports errors from the toolkit in the footer.
     archive logs `no free skin slot ... custom skin texture skipped (stock tone ...)` and
     falls back to a stock tone without affecting the other characters. Older mods without a
     skin archive (`Rex`/`Nova` JSON) still load and render.
+  - Shared-shirt fix: three custom characters on `Cust_Man_05` shirt `01` (`Luke Litller`,
+    `Rafa Pego`, `Tiago Freitas`) were verified offline with the migrated mod selecting P1
+    Luke and P2 Rafa: both render their own shirt textures in the same match (previously
+    both showed the first character's shirt). Renaming only the texture paths still
+    collided; updating the `MARE` texture keys and material IDs fixed it. Copied archives
+    keep unique per-character tokens, keys and material IDs, and `character-refresh`
+    migrates old mods without changing their custom textures.
+- Longer walkouts (`src/walkout_patch.cpp`): the runtime VFS provider patches `Walkon_1` in
+  `Envs/env_01..07.xbox360` lazily on first open (no overlay env files on disk; env_08 has
+  no `Walkon_1` and is left alone), extending each walk-in by +12 s and inserting 6 extra
+  camera cuts. Verified offline on `env_03` with `Luke Litller` (P1) vs `Rafa Pego` (P2):
+  logs show `walkout cutscene extension enabled (+12s per player)` and `walkout cutscene
+  extended in env_03.xbox360 (+12s, +6 camera cuts)`; both player walk-ins ran ~30.9 s
+  instead of ~18.9 s (event 5 -> 4 and event 6 -> 2), extra camera shots rendered, the
+  custom walkout WAV played until the extended end and stopped at event 2, and no black
+  frames appeared. Patching mirrors the toolkit's `Walkon_1` layout: duration/CUTS event
+  count updated, fade and end events moved to the new end, CTEV camera chunks inserted and
+  RSFL offsets rebuilt; the provider reports the exact patched size to the engine cache.
   - Toolkit e2e: custom archives contain 4 embedded occurrences of the rewritten
     `<prefix>_Shirt_01`/`<prefix>_Skin_01` model name (RSCF model + HSKN/HMPT/HSBB); exported
     head texture matches the painted test image within DXT5 compression (MAD ~2 vs ~59 for

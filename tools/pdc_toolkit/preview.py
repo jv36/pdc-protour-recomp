@@ -383,9 +383,9 @@ def _build_scene(ctx: GameContext, *, body: str, skin_asset: str, hair_asset: st
     if shirt_image:
         shirt_tex = _load_preview_image(shirt_image, max_texture_dim)
     elif custom_shirt_data is not None:
-        shirt_tex = _texture_array(custom_shirt_data, "genericshirts", max_dim=max_texture_dim)
+        shirt_tex = _texture_array(custom_shirt_data, "ae_shirt_", max_dim=max_texture_dim)
     else:
-        shirt_tex = _texture_array(shirt_data, "genericshirts", max_dim=max_texture_dim)
+        shirt_tex = _texture_array(shirt_data, "ae_shirt_", max_dim=max_texture_dim)
     legs_tex = _texture_array(shirt_data, "_leg_", max_dim=max_texture_dim)
     shoes_tex = None
     try:

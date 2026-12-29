@@ -930,6 +930,15 @@ bool PatchFrontEndGui(const std::vector<u8>& raw_in, std::vector<u8>& out) {
 
 }  // namespace
 
+bool DecompressAssetIfXctd(const std::vector<std::uint8_t>& in,
+                           std::vector<std::uint8_t>& out) {
+  if (in.size() >= 4 && std::memcmp(in.data(), kXctdMagic, 4) == 0) {
+    return DecompressXctd(in, out);
+  }
+  out = in;
+  return true;
+}
+
 bool GenerateGuiOverlay(const std::filesystem::path& game_root,
                         const std::filesystem::path& overlay_root) {
   std::error_code ec;

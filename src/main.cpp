@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -32,6 +33,7 @@
 #include "generated/default/pdc_protour_init.h"
 #include "gui_patch.h"
 #include "online_ui.h"
+#include "walkout_patch.h"
 
 namespace {
 
@@ -395,6 +397,32 @@ class PdcProtourApp : public rex::app::TitleApp {
     // (active.txt lists the highest priority mod first).
     const std::filesystem::path game_root = title.GetTitlePaths().game_root.Get();
     const std::vector<std::filesystem::path> mods = DiscoverMods(game_root);
+
+    // Extended walk-in cutscenes: lazily patches each arena's Walkon_1 cutscene (longer
+    // duration + extra camera cuts) when opened. Added before the mods so explicit mod
+    // environment overrides still win; disable with PDC_WALKOUT_EXTEND=0.
+    int walkout_extra = 12;
+    if (const char* env = std::getenv("PDC_WALKOUT_EXTEND"); env && *env) {
+      walkout_extra = std::atoi(env);
+    }
+    if (walkout_extra < 0) walkout_extra = 0;
+    if (walkout_extra > 30) walkout_extra = 30;
+    if (walkout_extra > 0) {
+      auto walkout_provider = std::make_shared<WalkoutEnvProvider>(game_root, walkout_extra);
+      if (walkout_provider->env_count() > 0) {
+        auto added = title.GetFileSystem().AddVFSOverlay(
+            "\\Device\\Harddisk0\\Partition1",
+            rex::filesystem::MountSource{{}, std::move(walkout_provider)});
+        if (added) {
+          REXLOG_INFO("mods: walkout cutscene extension enabled (+{}s per player)",
+                      walkout_extra);
+        } else {
+          REXLOG_WARN("mods: failed to enable walkout cutscene extension: {}",
+                      added.error().message);
+        }
+      }
+    }
+
     for (auto it = mods.rbegin(); it != mods.rend(); ++it) {
       auto added = title.GetFileSystem().AddVFSOverlay(
           "\\Device\\Harddisk0\\Partition1", rex::filesystem::MountSource{*it, {}});
