@@ -119,13 +119,6 @@ custom face/arms textures (the `_Skin_01` archive is removed so the new stock to
 Characters without custom face/arms textures do not need a skin archive and directly use
 their stock skin tone.
 
-**Walkout length:** no per-mod setting is required. The runtime extends the arena's
-`Walkon_1` walk-in cutscene by +12 seconds per player with 6 extra camera cuts by default
-for every match (stock pros and custom characters, custom WAVs keep playing until the
-extended walk-in ends). Set the `PDC_WALKOUT_EXTEND` environment variable to a number of
-seconds (`0` disables; clamped to `0..30`) to change it. A mod that ships its own
-`Envs/env_XX.xbox360` still overrides the runtime-patched environment for that arena.
-
 To target the repository's own extracted assets (`C:\pdc-protour\assets` + `mods/`) for
 dev runs (`run.cmd`), pass `--game .` (or set `PDC_GAME_DIR`):
 
@@ -406,17 +399,6 @@ reports errors from the toolkit in the footer.
     collided; updating the `MARE` texture keys and material IDs fixed it. Copied archives
     keep unique per-character tokens, keys and material IDs, and `character-refresh`
     migrates old mods without changing their custom textures.
-- Longer walkouts (`src/walkout_patch.cpp`): the runtime VFS provider patches `Walkon_1` in
-  `Envs/env_01..07.xbox360` lazily on first open (no overlay env files on disk; env_08 has
-  no `Walkon_1` and is left alone), extending each walk-in by +12 s and inserting 6 extra
-  camera cuts. Verified offline on `env_03` with `Luke Litller` (P1) vs `Rafa Pego` (P2):
-  logs show `walkout cutscene extension enabled (+12s per player)` and `walkout cutscene
-  extended in env_03.xbox360 (+12s, +6 camera cuts)`; both player walk-ins ran ~30.9 s
-  instead of ~18.9 s (event 5 -> 4 and event 6 -> 2), extra camera shots rendered, the
-  custom walkout WAV played until the extended end and stopped at event 2, and no black
-  frames appeared. Patching mirrors the toolkit's `Walkon_1` layout: duration/CUTS event
-  count updated, fade and end events moved to the new end, CTEV camera chunks inserted and
-  RSFL offsets rebuilt; the provider reports the exact patched size to the engine cache.
   - Toolkit e2e: custom archives contain 4 embedded occurrences of the rewritten
     `<prefix>_Shirt_01`/`<prefix>_Skin_01` model name (RSCF model + HSKN/HMPT/HSBB); exported
     head texture matches the painted test image within DXT5 compression (MAD ~2 vs ~59 for

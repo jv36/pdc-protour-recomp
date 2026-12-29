@@ -77,18 +77,6 @@ files are committed or redistributed: `/assets/`, `/mods/`, `/.tools/`, `/.ref/`
   per body, non-custom characters reserve their exact tone first). Characters without a
   free slot log `no free skin slot ... custom skin texture skipped` and fall back to a
   stock tone.
-- Extended walkouts: the player entrance is an environment cutscene (`Walkon_1` in
-  `Envs/env_01..07.xbox360`). The runtime mounts a lazy read-only VFS provider *below* the
-  mod overlays that decompresses each env on first open, extends `Walkon_1` by **+12 s per
-  player** by default, moves its fade/end events to the new end, updates the `CUTS` event
-  count, and inserts **6 extra camera-cut events** cycling through existing cutscene
-  cameras (`Handcam`, `Crowdcam1`, `walkcam`, `Camera 0`, `Stagecam1`, `Flycam1`), then
-  caches the patched archive in memory. `PDC_WALKOUT_EXTEND=<seconds>` changes the
-  extension (`0` disables the patch, clamped to `0..30`). Because the provider is mounted
-  before the mods, a mod that ships its own `Envs/env_XX.xbox360` still wins. Works for
-  stock pros and custom characters; custom PCM walkout songs keep playing until the
-  extended walk-in ends. Log lines: `mods: walkout cutscene extension enabled (+Ns per
-  player)` and `mods: walkout cutscene extended in env_03.xbox360 (+12s, +6 camera cuts)`.
 - Log line on startup: `mods: enabled '<name>' (<path>)` (plus
   `mods: set-break song from ...`, `MOD CHAR: N new character definition(s) loaded` with
   body/skin/hair/eyes/shirt/skin slot per character, ...).
@@ -358,7 +346,7 @@ All tests used release build + `PDC_SKIP_INTRO=1` and raw files in a mod overlay
 | Arena backdrop / dartboard surround textures | Yes | Replace same-size DDS DXT1/DXT5 RSCF textures inside `Envs/Env_XX.xbox360` (stage, walls, banners, `env_02/gr_env_02_dartsurround_01.tga`, etc.) via `texture-set`. Verified. |
 | Scoreboard | Yes (HUD texture) | `GUIMenu/Hud.guiBE` `scorebar_texture.tga` restyles the match HUD panels; names/values are text/UI scripts (`UIMP`/`UIAN`) and not changed by texture edits. Arena `Scoreboard` model and `ae_scores.tga`/`jg_score_01.tga` can be overlaid the same way. Verified HUD texture. |
 | TV channel logo (top-right, matches) | Yes (host overlay) | Mod manifest `"tv_logo"` / `PDC_TV_LOGO` draws a PNG/JPG/BMP watermark in a click-through layered window during matches/walk-ons (hidden in menus); works offline and online, borderless/windowed. Verified. |
-| New walkout songs | Yes (per new character, PCM) | For existing pros, `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable and swapping an existing XMA2 track works; truly new XMA2 audio needs an Xbox encoder. New roster characters can instead use `pdcmod character-song MOD ID file.wav` (PCM/float WAV, resampled to 48 kHz stereo) mixed host-side during their walk-in; the default walk-in track is suppressed on that client. `sub_82342228` (DMT selection) is hooked and the walk-in lifecycle (`sub_82327F38`) stops the track when the walkout ends. **Longer walkouts / more shots:** the runtime patches `Walkon_1` in `Envs/env_01..07.xbox360` to add +12 s per player and 6 extra camera cuts by default (existing cutscene cameras; `PDC_WALKOUT_EXTEND` seconds overrides, `0` disables; a mod-shipped env asset takes precedence). Verified offline with custom characters and stock pros; custom WAVs keep playing through the extension. |
+| New walkout songs | Yes (per new character, PCM) | For existing pros, `StreamingSounds.asrBE` ASTS entry + `GmSnd.asrBE` DYMC mapping are editable and swapping an existing XMA2 track works; truly new XMA2 audio needs an Xbox encoder. New roster characters can instead use `pdcmod character-song MOD ID file.wav` (PCM/float WAV, resampled to 48 kHz stereo) mixed host-side during their walk-in; the default walk-in track is suppressed on that client. `sub_82342228` (DMT selection) is hooked and the walk-in lifecycle (`sub_82327F38`) stops the track when the walkout ends. Verified offline and online. |
 | Set-break / match-end song | Built-in | Built-in default track ("Chase the Sun", `chasethesun.wav` next to the exe/payload) with no mod needed; a mod/env can still override it. Hooks: the set/match evaluator (`sub_82379E08`) detects a won set while the match continues and detects the match-over flag for the match-end play; `sub_82329908` watches the alternate match-over path for party/other modes. `XAudioSubmitRenderDriverFrame` mixes a host-side PCM WAV (48 kHz stereo) into the 6-channel float output frame. Between sets, the next set's first scored dart (`sub_82382AD0`) stops it. At match end it plays from the winning dart through the Final Score screen, keeps playing across the results-music transition (`sub_8235D750`) while skipping the game's `PDCDarts_Stats` track (`sub_8224CA18` id hash `0x33A8ED25`), and loops until leaving the results/menu transition (music reset `sub_8224C960`). Works offline and in online matches. Verified offline match-end, including leaving results via Continue. See proof of concept 4. |
 | New gameplay features | Hooks | `src/pdc_protour_hooks.cpp` already has the rex detour/hook pattern and game-state globals (skip intro, online flow, scoring, match tick). |
 

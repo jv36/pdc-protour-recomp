@@ -55,11 +55,6 @@ For now, fully working:
   characters sharing one stock shirt/skin variant each show their own textures (older mods
   can rebuild their archives with `pdcmod character-refresh`). Body meshes are stock copies
   (no vertex sculpting yet)
-- longer player walkouts: each arena's `Walkon_1` walk-in cutscene is patched at runtime with
-  +12 seconds and 6 extra camera cuts per player (cycling through the cutscene's existing
-  cameras); `PDC_WALKOUT_EXTEND` seconds overrides the extension (`0` disables; clamped
-  0..30), and a mod's own env asset still takes precedence. Works for stock pros and for
-  custom characters with their custom walkout songs
 - built-in **Chase the Sun** music track (shipped in the release payload; plays
   automatically on set breaks and at match end, looping on the Final Score screen until you
   leave, offline and online; replaces the results-screen music while it plays, and
@@ -309,7 +304,6 @@ CMakeLists.txt              build script (rexglue_project + OBJECT hook library)
 CMakePresets.json           stock ReXGlue presets (win-amd64, etc.)
 src/main.cpp                PdcProtourApp: ROV/FSI defaults, cache: mount, mods/ + generated menu overlays
 src/gui_patch.cpp           runtime Front_End.guiBE overlay (main-menu Quit Game row, XCTD/LZX decode)
-src/walkout_patch.cpp       runtime Walkon_1 cutscene extension (longer walkout + extra camera cuts)
 src/online_ui.h/.cpp        in-game ImGui online hub (party games + tournaments) and server worker
 src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks, in-game hub guest bridge, quit callback, intro/song hooks
 launcher/                   PDCLauncher WPF app + PDCLauncher.Core (server client, installer, launcher)
