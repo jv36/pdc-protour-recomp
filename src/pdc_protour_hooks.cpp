@@ -15,6 +15,7 @@
 #include <bit>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/kernel/export.h>
@@ -463,6 +465,36 @@ void SaveProfile() { SaveProfile(MutableProfile()); }
 bool ServerMode();
 bool ServerRequest(const char* cmd, const std::string& extra_json, std::string& out,
                    int timeout_ms = 2500);
+bool ExperimentEnabled();
+
+// Match statistics collected for online leaderboard submissions. All values are from the
+// local player's point of view and reset when a new match is initialized or submitted.
+struct MatchStats {
+  std::mutex mutex;
+  u32 legs_won = 0;
+  u32 legs_played = 0;
+  u32 darts = 0;
+  u32 points = 0;
+  u32 lwat = 0;
+  int leg_starter = -1;
+  bool awaiting_new_leg = true;
+};
+MatchStats g_match_stats;
+
+// Server lobby (relay) id used by this process for the current/next match; sent with
+// submit_result so the server can advance tournament brackets.
+std::atomic<u32> g_server_lobby_id{0};
+
+void ResetMatchStats() {
+  std::lock_guard<std::mutex> lk(g_match_stats.mutex);
+  g_match_stats.legs_won = 0;
+  g_match_stats.legs_played = 0;
+  g_match_stats.darts = 0;
+  g_match_stats.points = 0;
+  g_match_stats.lwat = 0;
+  g_match_stats.leg_starter = -1;
+  g_match_stats.awaiting_new_leg = true;
+}
 
 void RecordMatchResult(bool local_won) {
   OnlineProfile& p = MutableProfile();
@@ -472,14 +504,32 @@ void RecordMatchResult(bool local_won) {
     ++p.losses;
   }
   SaveProfile(p);
-  REXLOG_INFO("ONLINE RESULT: {} — local record {}W-{}L (profile {})", local_won ? "WIN" : "LOSS",
-              p.wins, p.losses, p.path);
+  u32 legs_won = 0, legs_played = 0, darts = 0, points = 0, lwat = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_match_stats.mutex);
+    legs_won = g_match_stats.legs_won;
+    legs_played = g_match_stats.legs_played;
+    darts = g_match_stats.darts;
+    points = g_match_stats.points;
+    lwat = g_match_stats.lwat;
+  }
+  REXLOG_INFO("ONLINE RESULT: {} — local record {}W-{}L (profile {}) legs={}/{} darts={} "
+              "points={} lwat={}",
+              local_won ? "WIN" : "LOSS", p.wins, p.losses, p.path, legs_won, legs_played, darts,
+              points, lwat);
   if (ServerMode()) {
+    char extra[384];
+    std::snprintf(extra, sizeof(extra),
+                  "\"won\":%s,\"legs_won\":%u,\"legs_played\":%u,\"darts\":%u,\"points\":%u,"
+                  "\"lwat\":%u,\"lobby_id\":%u",
+                  local_won ? "true" : "false", legs_won, legs_played, darts, points, lwat,
+                  g_server_lobby_id.load());
     std::string resp;
-    const bool ok = ServerRequest("submit_result", local_won ? "\"won\":true" : "\"won\":false", resp);
+    const bool ok = ServerRequest("submit_result", extra, resp);
     REXLOG_INFO("ONLINE SRV: submit_result {} -> {}", local_won ? "win" : "loss",
                 ok ? resp : std::string("request failed"));
   }
+  ResetMatchStats();
 }
 
 // Per-instance identity (defaults: the profile; test driver overrides via env).
@@ -910,6 +960,248 @@ bool ServerRequest(const char* cmd, const std::string& extra_json, std::string& 
   }
   out = resp;
   return !out.empty();
+}
+
+double JsonGetDouble(const std::string& s, const char* key, double def = 0.0) {
+  size_t p = 0;
+  if (!JsonFindKey(s, key, p)) {
+    return def;
+  }
+  return std::strtod(s.c_str() + p, nullptr);
+}
+
+void WriteBe32(u8* base, u32 guest_addr, u32 value);
+void WriteBe64(u8* base, u32 guest_addr, u64 value);
+
+// ---------------------------------------------------------------------------
+// Online overrides supplied by the launcher / server: party game mode id (0..18) and
+// optional sets/legs. The host sends its values with open_lobby; find_lobby returns the
+// matched lobby's values to the guest. Both sides apply them to the active match config.
+// ---------------------------------------------------------------------------
+std::atomic<int> g_online_ovr_mode{-2};
+std::atomic<int> g_online_ovr_sets{-1};
+std::atomic<int> g_online_ovr_legs{-1};
+
+int EnvInt(const char* name, int def) {
+  const char* s = std::getenv(name);
+  if (!s || !*s) {
+    return def;
+  }
+  return std::atoi(s);
+}
+
+void EnsureOnlineOverridesInit() {
+  int expected = -2;
+  if (g_online_ovr_mode.compare_exchange_strong(expected, -1)) {
+    const int mode = EnvInt("PDC_ONLINE_MODE", -1);
+    const int sets = EnvInt("PDC_ONLINE_SETS", -1);
+    const int legs = EnvInt("PDC_ONLINE_LEGS", -1);
+    g_online_ovr_mode.store(mode >= 0 && mode <= 18 ? mode : -1);
+    g_online_ovr_sets.store(sets > 0 && sets <= 99 ? sets : -1);
+    g_online_ovr_legs.store(legs > 0 && legs <= 99 ? legs : -1);
+  }
+}
+
+void SetOnlineOverridesFromResponse(const std::string& resp) {
+  const long mode = JsonGetInt(resp, "mode", -1);
+  const long sets = JsonGetInt(resp, "sets", 0);
+  const long legs = JsonGetInt(resp, "legs", 0);
+  g_online_ovr_mode.store(mode >= 0 && mode <= 18 ? static_cast<int>(mode) : -1);
+  g_online_ovr_sets.store(sets > 0 && sets <= 99 ? static_cast<int>(sets) : -1);
+  g_online_ovr_legs.store(legs > 0 && legs <= 99 ? static_cast<int>(legs) : -1);
+  REXLOG_INFO("ONLINE CFG: server overrides mode={} sets={} legs={}", g_online_ovr_mode.load(),
+              g_online_ovr_sets.load(), g_online_ovr_legs.load());
+}
+
+void OnlineOverridesJson(char* buf, size_t n) {
+  EnsureOnlineOverridesInit();
+  std::snprintf(buf, n, "\"mode\":%d,\"sets\":%d,\"legs\":%d", g_online_ovr_mode.load(),
+                g_online_ovr_sets.load(), g_online_ovr_legs.load());
+}
+
+void ApplyOnlineConfigOverrides(u8* base) {
+  if (!(ExperimentEnabled() && ServerMode())) {
+    return;
+  }
+  EnsureOnlineOverridesInit();
+  const int mode = g_online_ovr_mode.load();
+  const int sets = g_online_ovr_sets.load();
+  const int legs = g_online_ovr_legs.load();
+  if (mode >= 0 && mode <= 18) {
+    WriteBe32(base, 0x826A4300, static_cast<u32>(mode));
+  }
+  if (sets > 0) {
+    WriteBe32(base, 0x826A4308, static_cast<u32>(sets));
+  }
+  if (legs > 0) {
+    WriteBe32(base, 0x826A430C, static_cast<u32>(legs));
+  }
+}
+
+void ApplyOnlineOverridesToGlobals(u8* base) {
+  if (!(ExperimentEnabled() && ServerMode())) {
+    return;
+  }
+  EnsureOnlineOverridesInit();
+  const int mode = g_online_ovr_mode.load();
+  const int sets = g_online_ovr_sets.load();
+  const int legs = g_online_ovr_legs.load();
+  if (mode >= 0 && mode <= 18) {
+    WriteBe32(base, 0x828534FC, static_cast<u32>(mode));
+  }
+  if (sets > 0) {
+    WriteBe32(base, 0x828534BC, static_cast<u32>(sets));
+  }
+  if (legs > 0) {
+    WriteBe32(base, 0x828534B4, static_cast<u32>(legs));
+  }
+  static int logged_mode = -1, logged_sets = -1, logged_legs = -1;
+  if (logged_mode != mode || logged_sets != sets || logged_legs != legs) {
+    logged_mode = mode;
+    logged_sets = sets;
+    logged_legs = legs;
+    REXLOG_INFO("ONLINE CFG: applied match overrides mode={} sets={} legs={}", mode, sets, legs);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Leaderboards: intercept the title's Xam stats enumeration wrappers
+// (sub_823BCF70 start, sub_823BD730 enumerate) and feed real server rows in the
+// X_USER_STATS_READ_RESULTS buffer format the title's Asura.LB parser expects.
+// ---------------------------------------------------------------------------
+struct LbRow {
+  std::string name;
+  u64 xuid = 0;
+  u32 wins = 0;
+  u32 losses = 0;
+  u32 legs_won = 0;
+  u32 legs_played = 0;
+  u32 lwat = 0;
+  double avg = 0.0;
+};
+
+struct LbRequestState {
+  u32 board = 0;
+  std::vector<LbRow> rows;
+};
+
+bool ParseLeaderboardRows(const std::string& resp, std::vector<LbRow>& out) {
+  const size_t rows_pos = resp.find("\"rows\"");
+  if (rows_pos == std::string::npos) {
+    return false;
+  }
+  const size_t lbr = resp.find('[', rows_pos);
+  if (lbr == std::string::npos) {
+    return false;
+  }
+  size_t p = lbr + 1;
+  while (p < resp.size()) {
+    const size_t open = resp.find('{', p);
+    if (open == std::string::npos) {
+      break;
+    }
+    const size_t close = resp.find('}', open + 1);
+    if (close == std::string::npos) {
+      break;
+    }
+    const std::string obj = resp.substr(open, close - open + 1);
+    LbRow r;
+    r.name = JsonGetString(obj, "name");
+    const std::string xuid = JsonGetString(obj, "xuid");
+    if (!xuid.empty()) {
+      r.xuid = std::strtoull(xuid.c_str(), nullptr, 16);
+    }
+    r.wins = static_cast<u32>(JsonGetInt(obj, "wins", 0));
+    r.losses = static_cast<u32>(JsonGetInt(obj, "losses", 0));
+    r.legs_won = static_cast<u32>(JsonGetInt(obj, "legs_won", 0));
+    r.legs_played = static_cast<u32>(JsonGetInt(obj, "legs_played", 0));
+    r.lwat = static_cast<u32>(JsonGetInt(obj, "lwat", 0));
+    r.avg = JsonGetDouble(obj, "three_dart_avg", 0.0);
+    if (!r.name.empty()) {
+      out.push_back(std::move(r));
+    }
+    p = resp.find(',', close);
+    if (p == std::string::npos) {
+      break;
+    }
+    ++p;
+  }
+  return true;
+}
+
+std::mutex g_lb_mutex;
+std::unordered_map<u32, LbRequestState> g_lb_requests;
+u32 g_lb_next_handle = 0x91000001u;
+
+u32 LbColumnsForBoard(u32 board) { return board == 5 ? 5u : 7u; }
+
+u32 FillLeaderboardBuffer(u8* base, u32 buf_addr, u32 buf_size, u32 board,
+                          const std::vector<LbRow>& rows) {
+  if (buf_addr < 0x10000 || buf_size < 24) {
+    return 0;
+  }
+  const u32 ncols = LbColumnsForBoard(board);
+  const u32 max_by_size = (buf_size - 24) / (48 + ncols * 24);
+  u32 n = static_cast<u32>(rows.size());
+  if (n > 100) n = 100;
+  if (n > max_by_size) n = max_by_size;
+  const u32 row_stride = 48 + ncols * 24;
+  const u32 needed = 8 + 16 + n * row_stride;
+  std::memset(base + buf_addr, 0, needed);
+  const u32 views_addr = buf_addr + 8;
+  const u32 rows_addr = views_addr + 16;
+  static const u32 kViewIds[6] = {2, 3, 4, 5, 1, 6};
+  WriteBe32(base, buf_addr + 0, 1);           // view count
+  WriteBe32(base, buf_addr + 4, views_addr);  // views pointer
+  WriteBe32(base, views_addr + 0, kViewIds[board <= 5 ? board : 0]);
+  WriteBe32(base, views_addr + 4, n);  // total rows
+  WriteBe32(base, views_addr + 8, n);  // rows in this page
+  WriteBe32(base, views_addr + 12, rows_addr);
+  const u32 cols_area = rows_addr + n * 48;
+  for (u32 i = 0; i < n; ++i) {
+    const LbRow& r = rows[i];
+    // Rows are a contiguous 48-byte array; each row points at its own column block.
+    const u32 row = rows_addr + i * 48;
+    const u32 cols = cols_area + i * ncols * 24;
+    WriteBe64(base, row + 0, r.xuid);
+    WriteBe32(base, row + 8, i + 1);
+    WriteBe32(base, row + 12, 0);
+    const u32 avg100 =
+        static_cast<u32>(std::llround((r.avg > 0.0 ? r.avg : 0.0) * 100.0));
+    const u64 rating = board == 5 ? r.lwat : avg100;
+    WriteBe64(base, row + 16, rating);
+    const size_t name_len = r.name.size() < 15 ? r.name.size() : 15;
+    std::memcpy(base + row + 24, r.name.data(), name_len);
+    base[row + 24 + name_len] = 0;
+    WriteBe32(base, row + 40, ncols);
+    WriteBe32(base, row + 44, cols);
+    u64 values[7] = {};
+    if (board == 5) {
+      values[0] = r.wins;
+      values[1] = static_cast<u64>(r.wins) + r.losses;
+      values[2] = r.legs_won;
+      values[3] = r.legs_played;
+      values[4] = avg100;
+    } else {
+      // Display field 0 is the row rating (3 dart average / 100); the seven Xam columns
+      // fill display fields 1..7. Fields 1 and 2 are unused by the UI callbacks.
+      values[0] = 0;
+      values[1] = 0;
+      values[2] = r.wins;
+      values[3] = static_cast<u64>(r.wins) + r.losses;
+      values[4] = r.legs_won;
+      values[5] = r.legs_played;
+      values[6] = r.lwat;
+    }
+    for (u32 c = 0; c < ncols; ++c) {
+      const u32 col = cols + c * 24;
+      base[col + 0] = 0;
+      base[col + 1] = static_cast<u8>(c + 1);
+      base[col + 8] = 2;  // X_USER_DATA_TYPE::INT64
+      WriteBe64(base, col + 16, values[c]);
+    }
+  }
+  return needed;
 }
 
 SOCKET TcpConnectIpv4(u32 ip, u16 port, int timeout_ms) {
@@ -1896,12 +2188,16 @@ void HandleXgiSessionCreate(u8* base, u32 buffer_ptr) {
               (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, kTitlePort, PlayerName());
   if (ServerMode()) {
     std::string resp;
-    if (ServerRequest("open_lobby", "", resp)) {
+    char extra[96];
+    OnlineOverridesJson(extra, sizeof(extra));
+    if (ServerRequest("open_lobby", extra, resp)) {
       const long relay_port = JsonGetInt(resp, "relay_port", 0);
       if (JsonGetBool(resp, "ok", false) && relay_port > 0) {
         g_server_lobby_port.store(static_cast<u32>(relay_port));
+        g_server_lobby_id.store(static_cast<u32>(JsonGetInt(resp, "lobby_id", 0)));
         g_host_tunnel_stop.store(false);
-        REXLOG_INFO("ONLINE SRV: lobby opened on server (relay port {})", relay_port);
+        REXLOG_INFO("ONLINE SRV: lobby {} opened on server (relay port {}, extra [{}])",
+                    g_server_lobby_id.load(), relay_port, extra);
         std::thread(HostTunnelThread, static_cast<u32>(relay_port)).detach();
       } else {
         REXLOG_INFO("ONLINE SRV: open_lobby failed: {}", resp);
@@ -1918,6 +2214,7 @@ void HandleXgiSessionDelete(u8* base, u32 buffer_ptr) {
   }
   g_local_is_host = false;
   g_server_join_port.store(0);
+  g_server_lobby_id.store(0);
   {
     std::lock_guard<std::mutex> lk(g_disc_mutex);
     g_host_announce = false;
@@ -2045,17 +2342,21 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
         host_xuid = pxuid;
         host_name = hname.empty() ? "Host" : hname;
         g_server_join_port.store(static_cast<u32>(relay_port));
+        g_server_lobby_id.store(static_cast<u32>(JsonGetInt(resp, "lobby_id", 0)));
+        SetOnlineOverridesFromResponse(resp);
         g_local_is_host = false;  // this process is joining as a guest, even if it hosted earlier
         source = "server";
-        REXLOG_INFO("ONLINE SRV: matched lobby {} host='{}' relay_port={}", JsonGetInt(resp, "lobby_id", 0),
-                    host_name, relay_port);
+        REXLOG_INFO("ONLINE SRV: matched lobby {} host='{}' relay_port={} cfg(mode={},sets={},legs={})",
+                    JsonGetInt(resp, "lobby_id", 0), host_name, relay_port,
+                    g_online_ovr_mode.load(), g_online_ovr_sets.load(), g_online_ovr_legs.load());
       }
     } else {
       REXLOG_INFO("ONLINE SRV: server unreachable (find_lobby)");
     }
     if (!found) {
       g_server_join_port.store(0);
-      REXLOG_INFO("ONLINE SRV: no open lobby — 0 results");
+      g_server_lobby_id.store(0);
+      REXLOG_INFO("ONLINE SRV: no open lobby - 0 results");
       return;
     }
   } else if (ReadLiveHostSession(host_info, host_xuid, host_name)) {
@@ -4611,6 +4912,22 @@ REX_DETOUR(sub_82382AD0, void, (PPCContext& ctx, u32 obj, u32 res)) {
         }
         base[res + 36] = static_cast<u8>(hit);
       }
+      if (ServerMode() && (player == 0 || player == 1)) {
+        const u32 hit = base[res + 36];
+        const u32 sector = hit >> 2;
+        const u32 mult = (hit & 2) ? 2u : ((hit & 1) ? 3u : 1u);
+        const u32 score = sector * mult;
+        const u32 local_index = g_local_is_host ? 0u : 1u;
+        std::lock_guard<std::mutex> lk(g_match_stats.mutex);
+        if (g_match_stats.awaiting_new_leg) {
+          g_match_stats.awaiting_new_leg = false;
+          g_match_stats.leg_starter = static_cast<int>(player);
+        }
+        if (player == local_index) {
+          ++g_match_stats.darts;
+          g_match_stats.points += score;
+        }
+      }
     }
   }
   if (trace) {
@@ -4633,6 +4950,20 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
     return;
   }
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (ServerMode() && (winner == 0 || winner == 1)) {
+    const u32 local_index = g_local_is_host ? 0u : 1u;
+    std::lock_guard<std::mutex> lk(g_match_stats.mutex);
+    ++g_match_stats.legs_played;
+    if (winner == local_index) {
+      ++g_match_stats.legs_won;
+      if (g_match_stats.leg_starter >= 0 &&
+          g_match_stats.leg_starter != static_cast<int>(local_index)) {
+        ++g_match_stats.lwat;
+      }
+    }
+    g_match_stats.awaiting_new_leg = true;
+    g_match_stats.leg_starter = -1;
+  }
   // W/L bookkeeping: when the match-over flag (0x82853241) is set, this leg was the match
   // winner. Player index 0 = session host, 1 = guest.
   static bool match_result_recorded = false;
@@ -4699,4 +5030,108 @@ REX_HOOK_RAW(sub_822AA268) {
     }
   }
   __imp__sub_822AA268(ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// Leaderboard server bridge: sub_823BCF70 starts an async Xam stats enumeration for
+// board index r7 (0..5); sub_823BD730 fills the caller's buffer on the pending enumerate
+// call. We bypass the SDK enumerator and feed rows fetched from the PDC server.
+// ---------------------------------------------------------------------------
+REX_DETOUR(sub_823BCF70, u32,
+           (PPCContext& ctx, u32 a, u32 b, u32 c, u32 d, u32 board_idx, u32 bufsize_ptr,
+            u32 handle_ptr)) {
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (!ExperimentEnabled() || !ServerMode() || bufsize_ptr < 0x10000 || handle_ptr < 0x10000) {
+    return original(ctx, a, b, c, d, board_idx, bufsize_ptr, handle_ptr);
+  }
+  const u32 board = board_idx <= 5 ? board_idx : 0;
+  std::vector<LbRow> rows;
+  std::string resp;
+  char extra[32];
+  std::snprintf(extra, sizeof(extra), "\"board\":%u", board);
+  if (ServerRequest("leaderboard", extra, resp, 2500)) {
+    ParseLeaderboardRows(resp, rows);
+  } else {
+    REXLOG_INFO("ONLINE LB: leaderboard request failed (board {})", board);
+  }
+  const u32 ncols = LbColumnsForBoard(board);
+  u32 n = static_cast<u32>(rows.size());
+  if (n > 100) n = 100;
+  const u32 needed = 8 + 16 + n * (48 + ncols * 24);
+  WriteBe32(base, bufsize_ptr, needed);
+  u32 handle = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_lb_mutex);
+    handle = g_lb_next_handle++;
+    g_lb_requests[handle] = LbRequestState{board, std::move(rows)};
+  }
+  WriteBe32(base, handle_ptr, handle);
+  REXLOG_INFO("ONLINE LB: start board={} rows={} size={} handle={:#x}", board, n, needed, handle);
+  ctx.r3.u64 = 0;
+  return 0;
+}
+
+REX_DETOUR(sub_823BD730, u32,
+           (PPCContext& ctx, u32 handle, u32 buffer_ptr, u32 buffer_size, u32 arg4, u32 overlapped_ptr)) {
+  if (!ExperimentEnabled() || !ServerMode()) {
+    return original(ctx, handle, buffer_ptr, buffer_size, arg4, overlapped_ptr);
+  }
+  LbRequestState state;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(g_lb_mutex);
+    auto it = g_lb_requests.find(handle);
+    if (it != g_lb_requests.end()) {
+      state = it->second;
+      found = true;
+    }
+  }
+  if (!found) {
+    return original(ctx, handle, buffer_ptr, buffer_size, arg4, overlapped_ptr);
+  }
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  const u32 bytes = FillLeaderboardBuffer(base, buffer_ptr, buffer_size, state.board, state.rows);
+  if (overlapped_ptr >= 0x10000) {
+    WriteBe32(base, overlapped_ptr + 0, 0);       // Internal: completed (not ERROR_IO_PENDING)
+    WriteBe32(base, overlapped_ptr + 4, bytes);   // InternalHigh: bytes written
+    WriteBe32(base, overlapped_ptr + 20, 0);
+    WriteBe32(base, overlapped_ptr + 24, bytes ? 0u : 0x80004005u);  // result checked by caller
+  }
+  REXLOG_INFO("ONLINE LB: enumerate handle={:#x} board={} rows={} bytes={} -> pending/complete",
+              handle, state.board, state.rows.size(), bytes);
+  ctx.r3.u64 = 997;  // ERROR_IO_PENDING: caller polls the completed overlapped block
+  return 997;
+}
+
+REX_DETOUR(sub_823BC290, u32, (PPCContext& ctx, u32 handle)) {
+  if (ExperimentEnabled() && ServerMode()) {
+    std::lock_guard<std::mutex> lk(g_lb_mutex);
+    auto it = g_lb_requests.find(handle);
+    if (it != g_lb_requests.end()) {
+      g_lb_requests.erase(it);
+      ctx.r3.u64 = 1;
+      return 1;
+    }
+  }
+  return original(ctx, handle);
+}
+
+// Match initialization: reset per-match stats and apply party/tournament config overrides.
+REX_DETOUR(sub_82379228, void, (PPCContext& ctx, u32 config)) {
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (ExperimentEnabled() && ServerMode()) {
+    ResetMatchStats();
+    ApplyOnlineConfigOverrides(base);
+  }
+  original(ctx, config);
+  ApplyOnlineOverridesToGlobals(base);
+}
+
+REX_DETOUR(sub_823794A0, void, (PPCContext& ctx, u32 obj)) {
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (ExperimentEnabled() && ServerMode()) {
+    ResetMatchStats();
+  }
+  original(ctx, obj);
+  ApplyOnlineOverridesToGlobals(base);
 }

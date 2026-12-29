@@ -24,8 +24,11 @@ For now, fully working:
 - match loading, tutorial card, stage MC intro, player walk-ons, arena shots
 - gameplay view (dartboard + player) renders and plays at ~50–60 fps (vsync)
 - also tested a career mode match and it saves and works
-- online play: account sign-in, matchmaking/lobbies, full 1v1 matches (legs/sets/rematch) and
-  server-side W/L stats, via a self-hosted relay server (`server/`) and the launcher
+- online play: account sign-in, matchmaking/lobbies, full 1v1 matches (legs/sets/rematch),
+  in-game leaderboards backed by real server stats (3-dart average, matches/legs won/played,
+  LWAT), online party game modes and single-elimination online tournaments (*Play It Your
+  Way*: choose game type/sets/legs, up to 8 players, bracket advances automatically), via the
+  self-hosted relay server (`server/`) and the launcher
 - launcher: account sign-in, install/update flow, display/resolution/quality/V-Sync settings,
   **Skip intro to main menu**, and a **Mods** tab (enable/disable/reorder/install/remove mods;
   see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`); plus a launcher-styled **Mod Creator** WPF UI
@@ -226,7 +229,17 @@ need your own Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
    once (using `extract-xiso` for images), and remembers the location in
    `%APPDATA%\PDCProTour\launcher.json`.
 3. Create an account or sign in on the pre-filled public server
-   (`darts.joaovicente.dev:27020`), then press **Play Online** or **Play Offline**.
+   (`darts.joaovicente.dev:27020`). Choose an **Online mode** on the Play tab:
+   - **Standard 1v1**: Quick Match or Create Match as before.
+   - **Party game**: pick Around The Clock, Cricket, Killer, Knockout, Shanghai, etc.; the host
+     chooses Create Match in game, the other player chooses Quick Match, and the host's game
+     rules are sent to the guest automatically.
+   - **Online tournament (Play It Your Way)**: choose game type/sets/legs, then Create/Join/Start
+     the single-elimination bracket (2–8 players). The status line tells you whether to choose
+     Create Match (HOME) or Quick Match (AWAY); results advance the bracket automatically.
+   Then press **Play Online** (or **Play Offline** for the normal offline modes).
+   In-game Leaderboards are fed by the server (3-dart average, matches/legs won/played, LWAT),
+   and the runtime overlays corrected menu wording for the online screens (no invite flow).
 4. The **Settings** tab selects display mode (borderless fullscreen / exclusive fullscreen /
    windowed), resolution, render quality (Performance / Balanced / High / Ultra), V-Sync, and
    **Skip intro to main menu** (skips the boot logo FMVs and auto-advances the title screen).

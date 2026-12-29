@@ -4,11 +4,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 #ifndef NOMINMAX
@@ -142,6 +145,206 @@ std::vector<std::filesystem::path> DiscoverMods(const std::filesystem::path& gam
     mods = std::move(dirs);
   }
   return mods;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime menu text overrides (no game data shipped): patch the user's own
+// Text/Menu/Menu_En.asrBE HText asset into a generated VFS overlay. The online menu in
+// this project has no friend-invite flow, and the leaderboards are fed by the PDC server,
+// so the wording is updated to match the real behaviour.
+// ---------------------------------------------------------------------------
+u32 ReadBe32At(const std::vector<u8>& d, size_t off) {
+  return (static_cast<u32>(d[off]) << 24) | (static_cast<u32>(d[off + 1]) << 16) |
+         (static_cast<u32>(d[off + 2]) << 8) | static_cast<u32>(d[off + 3]);
+}
+
+void PutBe32(std::vector<u8>& d, u32 v) {
+  d.push_back(static_cast<u8>(v >> 24));
+  d.push_back(static_cast<u8>(v >> 16));
+  d.push_back(static_cast<u8>(v >> 8));
+  d.push_back(static_cast<u8>(v));
+}
+
+std::string LowerAscii(std::string s) {
+  for (char& c : s) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return s;
+}
+
+bool PatchMenuTextHText(const std::vector<u8>& in, std::vector<u8>& out) {
+  if (in.size() < 24 || std::memcmp(in.data(), "Asura   ", 8) != 0 ||
+      std::memcmp(in.data() + 8, "TXTH", 4) != 0) {
+    return false;
+  }
+  const u32 chunk_size = ReadBe32At(in, 12);
+  const u32 major = ReadBe32At(in, 16);
+  const u32 minor = ReadBe32At(in, 20);
+  if (chunk_size < 16 || static_cast<size_t>(8) + chunk_size > in.size()) {
+    return false;
+  }
+  const size_t body_off = 24;
+  const size_t body_end = 8 + chunk_size;
+  const std::vector<u8> body(in.begin() + body_off, in.begin() + body_end);
+  if (body.size() < 12) {
+    return false;
+  }
+  const u32 count = ReadBe32At(body, 0);
+  const u32 dummy1 = ReadBe32At(body, 4);
+  struct Entry {
+    u32 eid = 0;
+    u32 chars = 0;
+    std::vector<u8> raw;
+  };
+  std::vector<Entry> entries;
+  entries.reserve(count);
+  size_t pos = 12;
+  for (u32 i = 0; i < count; ++i) {
+    if (pos + 8 > body.size()) return false;
+    Entry e;
+    e.eid = ReadBe32At(body, pos);
+    e.chars = ReadBe32At(body, pos + 4);
+    pos += 8;
+    const size_t raw_bytes = static_cast<size_t>(e.chars) * 2;
+    if (pos + raw_bytes > body.size()) return false;
+    e.raw.assign(body.begin() + pos, body.begin() + pos + raw_bytes);
+    entries.push_back(std::move(e));
+    pos += raw_bytes;
+    if (pos % 4) pos += 4 - (pos % 4);
+  }
+  const std::vector<u8> trailer(body.begin() + pos, body.end());
+  if (trailer.empty()) return false;
+  // AString4 table name (NUL terminated, 4-byte aligned), then u32 key byte length + keys.
+  size_t tpos = 0;
+  while (tpos < trailer.size() && trailer[tpos] != 0) ++tpos;
+  if (tpos >= trailer.size()) return false;
+  ++tpos;
+  while (tpos % 4) ++tpos;
+  if (tpos + 4 > trailer.size()) return false;
+  const u32 key_bytes = ReadBe32At(trailer, tpos);
+  tpos += 4;
+  if (tpos + key_bytes > trailer.size()) return false;
+  std::vector<std::string> keys;
+  {
+    std::string cur;
+    for (size_t i = 0; i < key_bytes; ++i) {
+      const char c = static_cast<char>(trailer[tpos + i]);
+      if (c == 0) {
+        if (!cur.empty()) keys.push_back(cur);
+        cur.clear();
+      } else {
+        cur.push_back(c);
+      }
+    }
+    if (!cur.empty()) keys.push_back(cur);
+  }
+  if (keys.size() != entries.size()) {
+    return false;
+  }
+  const std::unordered_map<std::string, std::string> overrides = {
+      {"S_ONLINE_1_ON_1", "Online Play"},
+      {"S_ONLINE_1_ON_1_INF", "Play online matches, party games and tournaments"},
+      {"MP_ONLINE_MENU", "Online Menu"},
+      {"MP_CREATE_PRIVATE_MATCH", "Create Match"},
+      {"MP_CREATE_PRIVATE_MATCH_INF", "Open a match and wait for another player to join"},
+      {"MP_PRIVATE_MATCH_SETUP", "Match Lobby"},
+      {"MP_INVITE_FRIEND", "Waiting for Opponent"},
+      {"MP_INVITE_FRIEND_TEXT",
+       "Your match is open. Another player can join from Quick Match while you wait here. "
+       "Leave this screen to cancel."},
+      {"MP_INVITE_FRIEND_INF", "Wait for another player to join your match"},
+      {"MP_INVITE_XBOX_LIVE_PARTY", "Waiting for Players"},
+      {"MP_INVITE_XBOX_LIVE_PARTY_INF", "Wait for an opponent to join your match"},
+      {"MP_VIEW_XBOX_LIVE_PARTY", "Party Games and Tournaments"},
+      {"MP_VIEW_XBOX_LIVE_PARTY_INF",
+       "Choose party games or online tournaments in the PDC Launcher."},
+      {"S_LEADERBOARD_TITLE1", "Online - 3 Dart Average"},
+      {"S_LEADERBOARD_TITLE2", "Online - Matches Won"},
+      {"S_LEADERBOARD_TITLE3", "Online - Legs Won"},
+      {"S_LEADERBOARD_TITLE4", "Online - Legs Won Against Throw"},
+      {"S_LEADERBOARD_TITLE5", "Online - All Matches"},
+      {"S_LEADERBOARD_TITLE6", "Online - Legs Won Against Throw"},
+      {"S_LEADERBOARD_SHOWFRIENDS", "Show Global"},
+  };
+  std::unordered_map<std::string, std::string> overrides_lower;
+  for (const auto& kv : overrides) {
+    overrides_lower[LowerAscii(kv.first)] = kv.second;
+  }
+  u32 text_bytes = 0;
+  std::vector<Entry> patched;
+  patched.reserve(entries.size());
+  for (size_t i = 0; i < entries.size(); ++i) {
+    Entry e = entries[i];
+    auto it = overrides_lower.find(LowerAscii(keys[i]));
+    if (it != overrides_lower.end()) {
+      const std::string& text = it->second;
+      u32 chars = static_cast<u32>(text.size()) + 1;
+      if (chars & 1) chars += 1;
+      e.chars = chars;
+      e.raw.assign(static_cast<size_t>(chars) * 2, 0);
+      for (size_t c = 0; c < text.size(); ++c) {
+        e.raw[c * 2] = 0;
+        e.raw[c * 2 + 1] = static_cast<u8>(text[c]);
+      }
+    }
+    text_bytes += e.chars * 2;
+    patched.push_back(std::move(e));
+  }
+  std::vector<u8> out_body;
+  PutBe32(out_body, count);
+  PutBe32(out_body, dummy1);
+  PutBe32(out_body, text_bytes);
+  for (const Entry& e : patched) {
+    PutBe32(out_body, e.eid);
+    PutBe32(out_body, e.chars);
+    out_body.insert(out_body.end(), e.raw.begin(), e.raw.end());
+  }
+  out_body.insert(out_body.end(), trailer.begin(), trailer.end());
+  out.clear();
+  const char magic[8] = {'A', 's', 'u', 'r', 'a', ' ', ' ', ' '};
+  out.insert(out.end(), magic, magic + 8);
+  const char id[4] = {'T', 'X', 'T', 'H'};
+  out.insert(out.end(), id, id + 4);
+  PutBe32(out, static_cast<u32>(16 + out_body.size()));
+  PutBe32(out, major);
+  PutBe32(out, minor);
+  out.insert(out.end(), out_body.begin(), out_body.end());
+  out.insert(out.end(), in.begin() + body_end, in.end());
+  return true;
+}
+
+bool GenerateMenuTextOverlay(const std::filesystem::path& game_root,
+                             const std::filesystem::path& overlay_root) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> candidates = {
+      game_root / "Text" / "Menu" / "Menu_En.asrBE",
+      game_root / "assets" / "Text" / "Menu" / "Menu_En.asrBE",
+  };
+  for (const auto& src : candidates) {
+    if (!std::filesystem::is_regular_file(src, ec)) continue;
+    std::ifstream in(src, std::ios::binary);
+    if (!in) continue;
+    std::vector<u8> data((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+    std::vector<u8> patched;
+    if (!PatchMenuTextHText(data, patched)) {
+      REXLOG_WARN("mods: could not patch menu text from '{}'", src.string());
+      return false;
+    }
+    const std::filesystem::path dst_dir = overlay_root / "Text" / "Menu";
+    std::filesystem::create_directories(dst_dir, ec);
+    const std::filesystem::path dst = dst_dir / "Menu_En.asrBE";
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      REXLOG_WARN("mods: could not write menu text overlay '{}'", dst.string());
+      return false;
+    }
+    out.write(reinterpret_cast<const char*>(patched.data()),
+              static_cast<std::streamsize>(patched.size()));
+    REXLOG_INFO("mods: generated online menu text overlay from '{}'", src.string());
+    return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -290,6 +493,20 @@ class PdcProtourApp : public rex::app::TitleApp {
     }
     std::error_code ec;
     std::filesystem::create_directories(host_dir / "$cache$", ec);
+
+    // Generated menu text overlay (highest priority): corrects wording that implies
+    // unavailable Xbox LIVE invite/party features and labels the server leaderboards.
+    const std::filesystem::path text_overlay_root =
+        host_dir.parent_path() / "online_text_overlay";
+    if (GenerateMenuTextOverlay(game_root, text_overlay_root)) {
+      auto text_added = title.GetFileSystem().AddVFSOverlay(
+          "\\Device\\Harddisk0\\Partition1",
+          rex::filesystem::MountSource{text_overlay_root, {}});
+      if (text_added) {
+        REXLOG_INFO("mods: enabled generated menu text overrides ({})",
+                    text_overlay_root.string());
+      }
+    }
 
     rex::filesystem::MountEntry cache_mount;
     cache_mount.path = "\\Device\\cache0";

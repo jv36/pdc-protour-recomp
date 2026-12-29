@@ -21,6 +21,27 @@ public partial class MainWindow : Window
     private bool _modsTab;
     private bool _loadingSettings;
     private string? _modsRoot;
+    private TournamentInfo? _tournament;
+
+    private static readonly ComboOption[] OnlineModeOptions =
+    {
+        new("Standard 1v1", "standard"),
+        new("Party game", "party"),
+        new("Online tournament (Play It Your Way)", "tournament"),
+    };
+
+    private static readonly (int Id, string Name)[] AllGames =
+    {
+        (1, "Standard 301"), (2, "Standard 501"), (3, "Standard 701"),
+        (4, "301 - Double In"), (5, "501 - Double In"), (6, "701 - Double In"),
+        (7, "Around The Clock"), (8, "Around The Clock - Doubles 'n' Trebles"),
+        (9, "Black 'n' White"), (10, "Cricket US"), (11, "Cricket UK"),
+        (12, "Fives"), (13, "Half It"), (14, "Killer"), (15, "Knockout"),
+        (16, "Odd Man In"), (17, "Shanghai"), (18, "Twenty One"),
+    };
+
+    private static string GameName(int id) =>
+        AllGames.FirstOrDefault(g => g.Id == id).Name ?? $"Game {id}";
 
     private sealed record ComboOption(string Label, string Value)
     {
@@ -61,6 +82,9 @@ public partial class MainWindow : Window
         ChooseIsoButton.IsEnabled = ChooseFolderButton.IsEnabled = SetupBackButton.IsEnabled = !busy;
         PlayTab.IsEnabled = SettingsTab.IsEnabled = ModsTab.IsEnabled = !busy;
         SettingsPanel.IsEnabled = ModsPanel.IsEnabled = !busy;
+        OnlineModeBox.IsEnabled = GameChoiceBox.IsEnabled = !busy;
+        TournamentSetsBox.IsEnabled = TournamentLegsBox.IsEnabled = !busy;
+        CreateTournamentButton.IsEnabled = JoinTournamentButton.IsEnabled = StartTournamentButton.IsEnabled = !busy;
     }
 
     private void SetStatus(string text)
@@ -144,7 +168,7 @@ public partial class MainWindow : Window
         if (_account != null)
         {
             NameText.Text = _account.Name;
-            RecordText.Text = $"{_account.Wins}W / {_account.Losses}L";
+            RecordText.Text = _account.FullRecord;
             AccountPanel.Visibility = Visibility.Visible;
             GameFilesButton.Content = "Install location…";
         }
@@ -197,6 +221,20 @@ public partial class MainWindow : Window
         SelectOption(QualityBox, _settings.RenderQuality);
         VSyncCheck.IsChecked = _settings.VSync;
         SkipIntroCheck.IsChecked = _settings.SkipIntro;
+        OnlineModeBox.ItemsSource = OnlineModeOptions;
+        OnlineModeBox.SelectedItem = OnlineModeOptions[0];
+        var setsOptions = new List<ComboOption>
+        {
+            new("1", "1"), new("3", "3"), new("5", "5"),
+        };
+        var legsOptions = new List<ComboOption>
+        {
+            new("1", "1"), new("3", "3"), new("5", "5"),
+        };
+        TournamentSetsBox.ItemsSource = setsOptions;
+        TournamentSetsBox.SelectedItem = setsOptions[0];
+        TournamentLegsBox.ItemsSource = legsOptions;
+        TournamentLegsBox.SelectedItem = legsOptions[1];
         _settings.DisplayMode = (DisplayModeBox.SelectedItem as ComboOption)?.Value ?? "Borderless";
         _settings.Resolution = (ResolutionBox.SelectedItem as ComboOption)?.Value ?? desktop;
         _settings.RenderQuality = (QualityBox.SelectedItem as ComboOption)?.Value ?? "Balanced";
@@ -223,7 +261,7 @@ public partial class MainWindow : Window
         if (!IsLoaded) return;
         _settingsTab = false;
         _modsTab = false;
-        Height = 525;
+        Height = 700;
         ApplyView();
     }
 
@@ -387,18 +425,25 @@ public partial class MainWindow : Window
         _settings.Token = token;
         _settings.Save();
         _editingGameFiles = false;
+        _tournament = null;
         PassBox.Clear();
         ApplyView();
+        if (OnlineModeBox.SelectedItem is ComboOption opt && opt.Value == "tournament")
+            _ = RefreshTournamentAsync();
+        else
+            UpdateTournamentStatus();
     }
 
     private void ShowLogin(string status)
     {
         _token = "";
         _account = null;
+        _tournament = null;
         _settings.Token = "";
         _settings.Save();
         _editingGameFiles = false;
         ApplyView(status);
+        UpdateTournamentStatus();
     }
 
     private async Task PickInstallAndInstallAsync(string source)
@@ -542,6 +587,8 @@ public partial class MainWindow : Window
             var acc = await CurrentClient().RefreshAccountAsync(_token);
             _account = acc;
             ApplyView();
+            if (OnlineModeBox.SelectedItem is ComboOption opt && opt.Value == "tournament")
+                await RefreshTournamentAsync();
         }
         catch (ServerException ex)
         {
@@ -555,7 +602,169 @@ public partial class MainWindow : Window
 
     private void LogoutButton_Click(object sender, RoutedEventArgs e) => ShowLogin("");
 
-    private void PlayButton_Click(object sender, RoutedEventArgs e)
+    private void OnlineMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        if (OnlineModeBox.SelectedItem is not ComboOption opt) return;
+        var isParty = opt.Value == "party";
+        var isTournament = opt.Value == "tournament";
+        GameChoiceRow.Visibility = isParty || isTournament ? Visibility.Visible : Visibility.Collapsed;
+        TournamentPanel.Visibility = isTournament ? Visibility.Visible : Visibility.Collapsed;
+        if (isParty || isTournament)
+        {
+            var current = (GameChoiceBox.SelectedItem as ComboOption)?.Value;
+            var games = isParty ? AllGames.Where(g => g.Id >= 7) : AllGames;
+            var items = games.Select(g => new ComboOption(g.Name, g.Id.ToString())).ToList();
+            GameChoiceBox.ItemsSource = items;
+            GameChoiceBox.SelectedItem = items.FirstOrDefault(o => o.Value == current) ?? items.FirstOrDefault();
+        }
+        if (isTournament && _account != null)
+            _ = RefreshTournamentAsync();
+        else
+            UpdateTournamentStatus();
+    }
+
+    private static int SelectedComboInt(ComboBox box, int fallback)
+    {
+        return box.SelectedItem is ComboOption opt && int.TryParse(opt.Value, out var v) ? v : fallback;
+    }
+
+    private void UpdateTournamentStatus()
+    {
+        if (TournamentStatusText == null) return;
+        if (_tournament == null)
+        {
+            TournamentStatusText.Text =
+                "Create a tournament or join an open one. Up to 8 players, single elimination.";
+            return;
+        }
+        var t = _tournament;
+        var rules = $"{GameName(t.GameMode)}, {t.Sets} set(s), {t.Legs} leg(s)";
+        if (t.Status == "open")
+        {
+            var who = t.Players.Count == 0 ? "no players yet" : string.Join(", ", t.Players);
+            TournamentStatusText.Text =
+                $"{t.Name} (id {t.Id}) - open, rules: {rules}. Players: {who}. " +
+                $"Share the server; friends click Join, then the host clicks Start.";
+        }
+        else if (t.Status == "active")
+        {
+            if (t.Role == "host")
+                TournamentStatusText.Text =
+                    $"You are HOME (host) vs {t.Opponent} - {rules}. In game choose Online -> Create Match " +
+                    "and wait on the match screen.";
+            else if (t.Role == "guest")
+                TournamentStatusText.Text =
+                    $"You are AWAY (guest) at {t.Opponent} - {rules}. In game choose Online -> Quick Match " +
+                    "once your opponent has opened the match.";
+            else
+                TournamentStatusText.Text =
+                    $"{t.Name} is in progress ({rules}). You have no match right now; " +
+                    "if you were eliminated, wait for the next tournament.";
+        }
+        else if (t.Status == "completed")
+        {
+            TournamentStatusText.Text = t.ChampionYou
+                ? $"You are the champion of {t.Name}!"
+                : $"{t.Name} is complete. Champion: {t.Champion ?? "unknown"}.";
+        }
+        else
+        {
+            TournamentStatusText.Text = $"{t.Name}: {t.Status}";
+        }
+    }
+
+    private async Task RefreshTournamentAsync()
+    {
+        if (_account == null) return;
+        try
+        {
+            var info = await CurrentClient().TournamentStatusAsync(_token, _tournament?.Id ?? 0);
+            if (info != null) _tournament = info;
+        }
+        catch (ServerException ex)
+        {
+            if (_tournament == null) TournamentStatusText.Text = ex.Message;
+        }
+        UpdateTournamentStatus();
+    }
+
+    private async void CreateTournamentButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_account == null) return;
+        SetBusy(true);
+        try
+        {
+            var mode = SelectedComboInt(GameChoiceBox, 2);
+            var sets = SelectedComboInt(TournamentSetsBox, 1);
+            var legs = SelectedComboInt(TournamentLegsBox, 3);
+            var info = await CurrentClient().CreateTournamentAsync(_token, mode, sets, legs);
+            if (info != null) _tournament = info;
+            UpdateTournamentStatus();
+        }
+        catch (ServerException ex)
+        {
+            TournamentStatusText.Text = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            TournamentStatusText.Text = "Error: " + ex.Message;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async void JoinTournamentButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_account == null) return;
+        SetBusy(true);
+        try
+        {
+            var info = await CurrentClient().JoinTournamentAsync(_token, 0);
+            if (info != null) _tournament = info;
+            UpdateTournamentStatus();
+        }
+        catch (ServerException ex)
+        {
+            TournamentStatusText.Text = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            TournamentStatusText.Text = "Error: " + ex.Message;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async void StartTournamentButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_account == null) return;
+        SetBusy(true);
+        try
+        {
+            var info = await CurrentClient().StartTournamentAsync(_token, _tournament?.Id ?? 0);
+            if (info != null) _tournament = info;
+            UpdateTournamentStatus();
+        }
+        catch (ServerException ex)
+        {
+            TournamentStatusText.Text = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            TournamentStatusText.Text = "Error: " + ex.Message;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async void PlayButton_Click(object sender, RoutedEventArgs e)
     {
         if (_account == null) return;
         if (_gameDataPath == null || _gameExe == null) { _editingGameFiles = true; ApplyView(); return; }
@@ -568,8 +777,37 @@ public partial class MainWindow : Window
             // reinstalling the game files or touching the cache).
             if (!string.IsNullOrEmpty(_settings.InstallDir))
                 GameInstaller.SyncPayload(_settings.InstallDir);
-            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token, _gameExe, _gameDataPath, _settings);
-            SetStatus(proc != null ? $"Launching game as {_account.Name}..." : "Could not launch game.");
+
+            var modeOpt = OnlineModeBox.SelectedItem as ComboOption;
+            var modeValue = modeOpt?.Value ?? "standard";
+            int? gameMode = null, sets = null, legs = null;
+            string launchStatus = $"Launching game as {_account.Name}...";
+            if (modeValue == "party")
+            {
+                gameMode = SelectedComboInt(GameChoiceBox, 7);
+                launchStatus = $"Launching party game ({GameName(gameMode.Value)}): choose Online -> " +
+                               "Create Match (host) or Quick Match (join)...";
+            }
+            else if (modeValue == "tournament")
+            {
+                var info = await CurrentClient().TournamentStatusAsync(_token, _tournament?.Id ?? 0);
+                if (info != null) _tournament = info;
+                UpdateTournamentStatus();
+                if (_tournament == null || _tournament.Status != "active" || _tournament.Role == null)
+                {
+                    SetStatus("Tournament is not ready: create/join/start it and make sure you have a match.");
+                    return;
+                }
+                gameMode = _tournament.GameMode;
+                sets = _tournament.Sets;
+                legs = _tournament.Legs;
+                launchStatus = _tournament.Role == "host"
+                    ? $"Launching tournament as HOME vs {_tournament.Opponent}: choose Create Match..."
+                    : $"Launching tournament as AWAY at {_tournament.Opponent}: choose Quick Match...";
+            }
+            var proc = GameLauncher.Launch(_account.Name, _account.Xuid, _settings.Server, _token,
+                _gameExe, _gameDataPath, _settings, gameMode, sets, legs);
+            SetStatus(proc != null ? launchStatus : "Could not launch game.");
         }
         catch (Exception ex)
         {

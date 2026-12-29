@@ -147,7 +147,8 @@ public static class GameLauncher
     }
 
     public static Process? Launch(string accountName, string xuid, string server, string token,
-        string configuredExe, string gameDataPath, LauncherSettings? settings = null)
+        string configuredExe, string gameDataPath, LauncherSettings? settings = null,
+        int? mode = null, int? sets = null, int? legs = null)
     {
         var psi = CreateStartInfo(configuredExe, gameDataPath, settings);
         var sessionDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -162,6 +163,12 @@ public static class GameLauncher
         psi.Environment["PDC_ONLINE_DL"] = "zeros";
         psi.Environment["PDC_ONLINE_FRIENDS"] = "ok";
         psi.Environment["PDC_ONLINE_DIR"] = sessionDir;
+        if (mode.HasValue && mode.Value >= 0 && mode.Value <= 18)
+            psi.Environment["PDC_ONLINE_MODE"] = mode.Value.ToString();
+        if (sets.HasValue && sets.Value > 0)
+            psi.Environment["PDC_ONLINE_SETS"] = sets.Value.ToString();
+        if (legs.HasValue && legs.Value > 0)
+            psi.Environment["PDC_ONLINE_LEGS"] = legs.Value.ToString();
         return Process.Start(psi);
     }
 

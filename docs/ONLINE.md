@@ -1,5 +1,39 @@
 # Online / Xbox LIVE — research notes (branch `online`)
 
+## Implemented improvements (branch `online-party-tournament`)
+
+- **Real leaderboards**: `src/pdc_protour_hooks.cpp` tracks per-match darts, points, legs and
+  legs-won-against-throw from the live match scoring/leg-win hooks and submits them with
+  `submit_result`. The title's leaderboard stats wrappers (`sub_823BCF70` start and
+  `sub_823BD730` enumerate) are intercepted and fed server rows in the Xam
+  `X_USER_STATS_READ_RESULTS` layout (48-byte rows, 24-byte columns, contiguous row array);
+  the game's Leaderboards menu now shows real players and stats. Server columns:
+  `wins/losses/legs_won/legs_played/darts/points/lwat/three_dart_avg`.
+- **Online party games / custom rules**: the launcher adds an *Online mode* selector
+  (Standard 1v1 / Party game / Online tournament). Party game mode passes the chosen game type
+  (`PDC_ONLINE_MODE`, game type ids 7..18) and the host sends mode/sets/legs with `open_lobby`;
+  `find_lobby` returns the matched lobby's rules and the runtime applies them to both peers at
+  match initialization (`sub_82379228` / `sub_823794A0` override the active match config and
+  globals). This runs the normal online 1v1 transport with a party game's rules/HUD.
+- **Online tournaments (Play It Your Way)**: `server/pdc_server.py` maintains 2–8 player
+  single-elimination brackets with fixed game type/sets/legs. The launcher's tournament panel
+  creates/joins/starts tournaments and shows whether you are HOME (choose *Create Match* in
+  game) or AWAY (choose *Quick Match*). Tournament lobbies are reserved for their paired
+  opponent, return/carry the tournament rules, and `submit_result` (with the lobby id) advances
+  the winner automatically; the champion's account gets `tournaments_won`.
+- **Accurate menu wording without shipping game data**: at launch `src/main.cpp` reads the
+  user's `Text/Menu/Menu_En.asrBE`, patches the HText entries (`Online Play`, `Create Match`,
+  `Waiting for Opponent`, `Party Games and Tournaments`, leaderboard titles, etc.) and mounts
+  the generated file as a temporary VFS overlay. There is no invite flow, so strings that
+  implied inviting friends were replaced with the real behaviour.
+- **`server/pdc_server.py`** remains stdlib-only and migrates existing SQLite DBs in place;
+  `server/selftest.py` covers stats, leaderboards and a full 2-player tournament.
+
+---
+
+*The notes below are the original research log that led to the online implementation.*
+
+
 **Status: the online 1v1 flow works end-to-end — discover/join, lobby, full match (legs →
 sets → Final Score → stats upload → session end), rematch loop. Two instances on one PC or on
 the same LAN (UDP discovery + auto LAN IP, cross-IP verified) play; player profile (name,

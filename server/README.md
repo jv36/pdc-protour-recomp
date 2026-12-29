@@ -1,7 +1,26 @@
 # PDC Pro Tour online server
 
 Single-file Python 3 (stdlib only: `asyncio` + `sqlite3`) server for accounts, lobby
-directory, TCP relay for the game's peer stream, and W/L stats.
+directory, TCP relay for the game's peer stream, match statistics/leaderboards and
+single-elimination online tournaments (*Play It Your Way* rules).
+
+## Online features
+
+- **Accounts + real leaderboards**: `submit_result` accepts per-match stats (`legs_won`,
+  `legs_played`, `darts`, `points`, `lwat`) in addition to `won`; older clients that only send
+  `won` still work. `leaderboard` returns rows sorted per board (`board=0` 3-dart average,
+  `1` matches won, `2` legs won, `3` LWT/LWAT, `4` all matches, `5` LWAT) with
+  `three_dart_avg = 3 * points / darts`. Existing SQLite databases are migrated in place.
+- **Party / custom lobby rules**: `open_lobby` accepts optional `mode` (game type 0..18),
+  `sets` and `legs`; `find_lobby` returns the host's values so the guest applies the same
+  rules. The launcher's *Party game* mode uses this to play party game modes online.
+- **Tournaments (Play It Your Way)**: one 1v1 single-elimination bracket per tournament,
+  2–8 players, fixed game type/sets/legs. Commands: `create_tournament`,
+  `join_tournament`, `start_tournament`, `tournament_status`, `leave_tournament`,
+  `list_tournaments`. The host (bracket slot 1) opens a lobby from the game's *Create Match*
+  screen; the opponent joins via *Quick Match*. `submit_result` with `lobby_id` advances the
+  bracket (and increments `tournaments_won` for the champion). Tournament lobbies are
+  reserved and never matched with random quick-match players.
 
 ## Run locally (development)
 
