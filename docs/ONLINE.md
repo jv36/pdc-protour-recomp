@@ -9,23 +9,27 @@
   `X_USER_STATS_READ_RESULTS` layout (48-byte rows, 24-byte columns, contiguous row array);
   the game's Leaderboards menu now shows real players and stats. Server columns:
   `wins/losses/legs_won/legs_played/darts/points/lwat/three_dart_avg`.
-- **Online party games / custom rules**: the launcher adds an *Online mode* selector
-  (Standard 1v1 / Party game / Online tournament). Party game mode passes the chosen game type
-  (`PDC_ONLINE_MODE`, game type ids 7..18) and the host sends mode/sets/legs with `open_lobby`;
-  `find_lobby` returns the matched lobby's rules and the runtime applies them to both peers at
-  match initialization (`sub_82379228` / `sub_823794A0` override the active match config and
-  globals). This runs the normal online 1v1 transport with a party game's rules/HUD.
+- **Online party games / custom rules**: the **in-game Online Hub** (Online Play → *Party Games
+  and Tournaments*) lets the player pick any game type (ids 1..18), host a party game
+  (`Host Party Game`) or join the next open lobby (`Find Party Game`). The host sends
+  mode/sets/legs with `open_lobby`; `find_lobby` returns the matched lobby's rules and the
+  runtime applies them to both peers at match initialization (`sub_82379228` / `sub_823794A0`
+  override the active match config and globals). This runs the normal online 1v1 transport with
+  a party game's rules/HUD. The launcher no longer needs party/tournament mode selectors.
 - **Online tournaments (Play It Your Way)**: `server/pdc_server.py` maintains 2–8 player
-  single-elimination brackets with fixed game type/sets/legs. The launcher's tournament panel
-  creates/joins/starts tournaments and shows whether you are HOME (choose *Create Match* in
-  game) or AWAY (choose *Quick Match*). Tournament lobbies are reserved for their paired
-  opponent, return/carry the tournament rules, and `submit_result` (with the lobby id) advances
-  the winner automatically; the champion's account gets `tournaments_won`.
-- **Accurate menu wording without shipping game data**: at launch `src/main.cpp` reads the
-  user's `Text/Menu/Menu_En.asrBE`, patches the HText entries (`Online Play`, `Create Match`,
-  `Waiting for Opponent`, `Party Games and Tournaments`, leaderboard titles, etc.) and mounts
-  the generated file as a temporary VFS overlay. There is no invite flow, so strings that
-  implied inviting friends were replaced with the real behaviour.
+  single-elimination brackets with fixed game type/sets/legs. The in-game Tournaments tab
+  creates/joins/lists open tournaments, starts the bracket, shows the pairings/bracket and
+  whether you are HOME (launch the match) or AWAY (find the reserved match). Tournament lobbies
+  are reserved for their paired opponent, carry the tournament rules, and `submit_result` (with
+  the lobby id) advances the winner automatically; the champion's account gets
+  `tournaments_won`. The hub is drawn as a host-side ImGui overlay (`src/online_ui.cpp`) with
+  mouse, keyboard and controller navigation; title input is suppressed while it is open.
+- **Main-menu Quit Game / accurate menu wording without shipping game data**: at launch
+  `src/main.cpp` reads the user's own `Text/Menu/Menu_En.asrBE` and `GUIMenu/Front_End.guiBE`
+  (decompressing XCTD/LZX if needed) and generates temporary VFS overlays. The HText overlay
+  updates wording that implied unavailable Xbox LIVE invite/party features and labels the
+  server leaderboards; `src/gui_patch.cpp` adds a native **Quit Game** row (with focus chain and
+  bottom info text) to `FE_main_menu`. Selecting it shuts the game down cleanly.
 - **`server/pdc_server.py`** remains stdlib-only and migrates existing SQLite DBs in place;
   `server/selftest.py` covers stats, leaderboards and a full 2-player tournament.
 

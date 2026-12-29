@@ -30,6 +30,8 @@
 #include <rex/types.h>
 
 #include "generated/default/pdc_protour_init.h"
+#include "gui_patch.h"
+#include "online_ui.h"
 
 namespace {
 
@@ -256,8 +258,7 @@ bool PatchMenuTextHText(const std::vector<u8>& in, std::vector<u8>& out) {
       {"MP_INVITE_XBOX_LIVE_PARTY", "Waiting for Players"},
       {"MP_INVITE_XBOX_LIVE_PARTY_INF", "Wait for an opponent to join your match"},
       {"MP_VIEW_XBOX_LIVE_PARTY", "Party Games and Tournaments"},
-      {"MP_VIEW_XBOX_LIVE_PARTY_INF",
-       "Choose party games or online tournaments in the PDC Launcher."},
+      {"MP_VIEW_XBOX_LIVE_PARTY_INF", "Play party games or online tournaments"},
       {"S_LEADERBOARD_TITLE1", "Online - 3 Dart Average"},
       {"S_LEADERBOARD_TITLE2", "Online - Matches Won"},
       {"S_LEADERBOARD_TITLE3", "Online - Legs Won"},
@@ -364,6 +365,12 @@ class PdcProtourApp : public rex::app::TitleApp {
     REX_TRY_VOID(
         settings.SetText(rex::SettingLayer::kTitle, "gpu.vulkan.render_target_path", "fsi"));
     return rex::app::TitleApp::OnConfigure(settings);
+  }
+
+  rex::Result<void> OnInit() override {
+    REX_TRY_VOID(rex::app::TitleApp::OnInit());
+    pdcui::Init(GetUI());
+    return {};
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
@@ -494,16 +501,18 @@ class PdcProtourApp : public rex::app::TitleApp {
     std::error_code ec;
     std::filesystem::create_directories(host_dir / "$cache$", ec);
 
-    // Generated menu text overlay (highest priority): corrects wording that implies
-    // unavailable Xbox LIVE invite/party features and labels the server leaderboards.
+    // Generated menu overlays (highest priority): corrected wording/labels for the online
+    // screens and a native main-menu Quit Game row, patched from the player's own assets.
     const std::filesystem::path text_overlay_root =
         host_dir.parent_path() / "online_text_overlay";
-    if (GenerateMenuTextOverlay(game_root, text_overlay_root)) {
+    const bool text_ok = GenerateMenuTextOverlay(game_root, text_overlay_root);
+    const bool gui_ok = GenerateGuiOverlay(game_root, text_overlay_root);
+    if (text_ok || gui_ok) {
       auto text_added = title.GetFileSystem().AddVFSOverlay(
           "\\Device\\Harddisk0\\Partition1",
           rex::filesystem::MountSource{text_overlay_root, {}});
       if (text_added) {
-        REXLOG_INFO("mods: enabled generated menu text overrides ({})",
+        REXLOG_INFO("mods: enabled generated menu overlays ({})",
                     text_overlay_root.string());
       }
     }

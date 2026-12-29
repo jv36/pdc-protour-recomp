@@ -26,9 +26,12 @@ For now, fully working:
 - also tested a career mode match and it saves and works
 - online play: account sign-in, matchmaking/lobbies, full 1v1 matches (legs/sets/rematch),
   in-game leaderboards backed by real server stats (3-dart average, matches/legs won/played,
-  LWAT), online party game modes and single-elimination online tournaments (*Play It Your
-  Way*: choose game type/sets/legs, up to 8 players, bracket advances automatically), via the
-  self-hosted relay server (`server/`) and the launcher
+  LWAT), and an **in-game Online Hub** (Online Play → **Party Games and Tournaments**) for
+  party game modes and single-elimination online tournaments (*Play It Your Way*: choose game
+  type/sets/legs, up to 8 players, bracket advances automatically), via the self-hosted relay
+  server (`server/`) and the launcher
+- main menu **Quit Game** row (added at runtime to the game's own menu layout; no game data is
+  shipped)
 - launcher: account sign-in, install/update flow, display/resolution/quality/V-Sync settings,
   **Skip intro to main menu**, and a **Mods** tab (enable/disable/reorder/install/remove mods;
   see `docs/MODS.md` and `docs/MODS_TOOLKIT.md`); plus a launcher-styled **Mod Creator** WPF UI
@@ -229,17 +232,19 @@ need your own Xbox 360 EU disc image (`4F4707D1`) or extracted game folder.
    once (using `extract-xiso` for images), and remembers the location in
    `%APPDATA%\PDCProTour\launcher.json`.
 3. Create an account or sign in on the pre-filled public server
-   (`darts.joaovicente.dev:27020`). Choose an **Online mode** on the Play tab:
-   - **Standard 1v1**: Quick Match or Create Match as before.
-   - **Party game**: pick Around The Clock, Cricket, Killer, Knockout, Shanghai, etc.; the host
-     chooses Create Match in game, the other player chooses Quick Match, and the host's game
-     rules are sent to the guest automatically.
-   - **Online tournament (Play It Your Way)**: choose game type/sets/legs, then Create/Join/Start
-     the single-elimination bracket (2–8 players). The status line tells you whether to choose
-     Create Match (HOME) or Quick Match (AWAY); results advance the bracket automatically.
-   Then press **Play Online** (or **Play Offline** for the normal offline modes).
-   In-game Leaderboards are fed by the server (3-dart average, matches/legs won/played, LWAT),
-   and the runtime overlays corrected menu wording for the online screens (no invite flow).
+   (`darts.joaovicente.dev:27020`), then press **Play Online** (or **Play Offline** for the
+   normal offline modes).
+   In game, open **Online Play → Party Games and Tournaments** for the in-game online hub:
+   - **Party Games**: pick any game type (Around The Clock, Cricket, Killer, Knockout,
+     Shanghai, etc.), then **Host Party Game** or **Find Party Game**. The host's rules are
+     sent to the opponent automatically.
+   - **Tournaments**: choose game type/sets/legs, create or join an open tournament, and start
+     it from the host's screen (2–8 players, single elimination). The hub shows your match
+     (HOME vs opponent or AWAY at opponent) and launches the reserved tournament lobby; results
+     advance the bracket automatically.
+   - **Leaderboards** are fed by the server (3-dart average, matches/legs won/played, LWAT),
+     and the runtime overlays corrected menu wording for the online screens (no invite flow).
+   The main menu also has a **Quit Game** row to close the game cleanly.
 4. The **Settings** tab selects display mode (borderless fullscreen / exclusive fullscreen /
    windowed), resolution, render quality (Performance / Balanced / High / Ultra), V-Sync, and
    **Skip intro to main menu** (skips the boot logo FMVs and auto-advances the title screen).
@@ -292,8 +297,10 @@ Remaining messages on a clean boot; none prevent the game from running:
 pdc_protour_manifest.toml   ReXGlue manifest (entrypoint, setjmp/longjmp addresses)
 CMakeLists.txt              build script (rexglue_project + OBJECT hook library)
 CMakePresets.json           stock ReXGlue presets (win-amd64, etc.)
-src/main.cpp                PdcProtourApp: ROV/FSI defaults, cache: mount, mods/ VFS overlay loader
-src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks + skip-intro + between-sets song hook
+src/main.cpp                PdcProtourApp: ROV/FSI defaults, cache: mount, mods/ + generated menu overlays
+src/gui_patch.cpp           runtime Front_End.guiBE overlay (main-menu Quit Game row, XCTD/LZX decode)
+src/online_ui.h/.cpp        in-game ImGui online hub (party games + tournaments) and server worker
+src/pdc_protour_hooks.cpp   online/Xbox LIVE hooks, in-game hub guest bridge, quit callback, intro/song hooks
 launcher/                   PDCLauncher WPF app + PDCLauncher.Core (server client, installer, launcher)
 launcher/PDCModCreator/     launcher-styled WPF Mod Creator UI wrapping tools/pdcmod.py
 server/                     Python 3 online server (accounts, lobbies, TCP relay, W/L stats) + deploy files

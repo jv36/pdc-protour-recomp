@@ -16,20 +16,20 @@ endif ()
 rexglue_project(pdc_protour OUTPUT_DIR generated/default)
 
 # Host sources. src/main.cpp stays on the executable.
-set(PDCPROTOUR_HOST_SOURCES src/pdc_protour_hooks.cpp)
+set(PDCPROTOUR_HOST_SOURCES src/pdc_protour_hooks.cpp src/online_ui.cpp)
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
 add_library(pdc_protour_common OBJECT ${PDCPROTOUR_HOST_SOURCES})
 rexglue_setup_host_library(pdc_protour_common)
 
 if (WIN32)
-  add_executable(pdc_protour WIN32 src/main.cpp)
+  add_executable(pdc_protour WIN32 src/main.cpp src/gui_patch.cpp)
 else ()
-  add_executable(pdc_protour src/main.cpp)
+  add_executable(pdc_protour src/main.cpp src/gui_patch.cpp)
 endif ()
 
 rexglue_setup_target(pdc_protour)
 target_link_libraries(pdc_protour PRIVATE pdc_protour_common)
 if (WIN32)
-  target_link_libraries(pdc_protour PRIVATE ws2_32 gdiplus)
+  target_link_libraries(pdc_protour PRIVATE ws2_32 gdiplus xinput)
 endif ()

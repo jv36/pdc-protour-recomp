@@ -30,18 +30,26 @@
 #include <unordered_map>
 #include <vector>
 
+#include <rex/app/app.h>
 #include <rex/kernel/export.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
+#include <rex/ppc/call.h>
 #include <rex/ppc/hook.h>
 #include <rex/types.h>
 
 #include "generated/default/pdc_protour_funcs.h"
+#include "online_ui.h"
 
 // Walkout song state/control live in the new-character section below.
 void StopWalkoutSong(const char* reason);
 
 namespace {
+
+void PumpOnlineUiAction(PPCContext& ctx);
+bool ExperimentEnabled();
+bool ServerMode();
 
 constexpr u32 kXLiveBaseAppId = 0xFC;
 
@@ -311,6 +319,7 @@ REX_DETOUR(sub_82327F38, void, (PPCContext& ctx, u32 event_id)) {
     REXLOG_INFO("MOD CHAR: walk-in lifecycle event {}", event_id);
   }
   original(ctx, event_id);
+  if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
 }
 
 // XAM export ordinals used for forwarding to the stock SDK implementations.
@@ -2349,6 +2358,7 @@ void HandleXgiSessionSearchEx(u8* base, u32 buffer_ptr) {
         REXLOG_INFO("ONLINE SRV: matched lobby {} host='{}' relay_port={} cfg(mode={},sets={},legs={})",
                     JsonGetInt(resp, "lobby_id", 0), host_name, relay_port,
                     g_online_ovr_mode.load(), g_online_ovr_sets.load(), g_online_ovr_legs.load());
+        pdcui::OnMatchFound();
       }
     } else {
       REXLOG_INFO("ONLINE SRV: server unreachable (find_lobby)");
@@ -2837,6 +2847,16 @@ REX_HOOK_RAW(__imp__XamInputGetState) {
       base[state_ptr + 4] = static_cast<u8>(next >> 8);
       base[state_ptr + 5] = static_cast<u8>(next & 0xFF);
     }
+  }
+  // Clear the title's pad state while our in-game hub is open (the ImGui dialog itself
+  // still receives host keyboard/mouse and XInput through the UI system).
+  if (pdcui::IsOpen() && state_ptr >= 0x10000) {
+    for (u32 i = 4; i < 16; ++i) {
+      base[state_ptr + i] = 0;
+    }
+  }
+  if (ExperimentEnabled() && ServerMode()) {
+    PumpOnlineUiAction(ctx);
   }
   if (ExperimentEnabled()) {
     TraceOnlineState(base);
@@ -4611,9 +4631,11 @@ void InjectNewCharacters(u8* base, const PPCContext& caller_ctx) {
 
 // Generic world/menu reset also used when Common.asrBE is (re)loaded.
 REX_DETOUR(sub_8232DC40, void, (PPCContext& ctx)) {
+  if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
   original(ctx);
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
   InjectNewCharacters(base, ctx);
+  if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
 }
 
 // Name lookup for custom asset names (sub_82329D58 is a key -> node+4 BST lookup; the node
@@ -4621,6 +4643,7 @@ REX_DETOUR(sub_8232DC40, void, (PPCContext& ctx)) {
 // both its reserved stock shirt key and its unique <prefix>_Shirt_01 key resolve to the
 // character's own shirt asset name so the loader pulls the modded Asura archive.
 REX_DETOUR(sub_82329D58, u32, (PPCContext& ctx, u32 tree, u32 key)) {
+  if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
   const u32 ret = original(ctx, tree, key);
   for (const auto& def : NCState().defs) {
     if (def.shirt_name_node &&
@@ -4643,6 +4666,7 @@ REX_DETOUR(sub_82329D58, u32, (PPCContext& ctx, u32 tree, u32 key)) {
 // stock body model, so every matching definition is tried before falling back to the stock
 // lookup (which also covers saved custom characters when no new character archive is loaded).
 REX_DETOUR(sub_8213DFF0, u32, (PPCContext& ctx, u32 key)) {
+  if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
   const auto& defs = NCState().defs;
   for (const auto& def : defs) {
     if (!def.shirt_name_node) continue;
@@ -4683,6 +4707,7 @@ REX_DETOUR(sub_8213DFF0, u32, (PPCContext& ctx, u32 key)) {
 // New characters get a blank atlas cell patched with their generated portrait by the
 // toolkit mod GUI overlays; return that cell's UV rectangle for them.
 REX_DETOUR(sub_8232E6C0, void, (PPCContext& ctx, u32 obj, u32 out1, u32 out2)) {
+  if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
   original(ctx, obj, out1, out2);
   if (obj < 0x10000 || out2 < 0x10000) return;
   u8* base = REX_RUNTIME()->GetMembase().GetBase();
@@ -4990,6 +5015,7 @@ REX_DETOUR(sub_8237A100, void, (PPCContext& ctx, u32 winner)) {
 // The title's dynamic-music reset (called on level/menu transitions) also ends a set-break
 // song, so leaving the match during the cutscene doesn't leave it playing over the menu.
 REX_DETOUR(sub_8224C960, void, (PPCContext& ctx)) {
+  if (ExperimentEnabled() && ServerMode()) PumpOnlineUiAction(ctx);
   StopSetBreakSong("music reset");
   StopWalkoutSong("music reset");
   TvLogoSetActive(false);
@@ -5135,3 +5161,176 @@ REX_DETOUR(sub_823794A0, void, (PPCContext& ctx, u32 obj)) {
   original(ctx, obj);
   ApplyOnlineOverridesToGlobals(base);
 }
+
+// ---------------------------------------------------------------------------
+// In-game online hub bridge (party games + tournaments) and Quit Game menu.
+// ---------------------------------------------------------------------------
+namespace {
+
+std::atomic<int> g_ui_pending_action{0};  // 1=CreateGame, 2=BeginAutomatch, 3=CancelAutomatch
+
+void PumpOnlineUiAction(PPCContext& ctx) {
+  const int action = g_ui_pending_action.exchange(0, std::memory_order_acq_rel);
+  if (action == 0) {
+    return;
+  }
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  u32 addr = 0;
+  const char* what = "";
+  if (action == 1) {
+    addr = 0x823617A0;  // Frontend.Lobby.CreateGame
+    what = "CreateGame";
+  } else if (action == 2) {
+    addr = 0x8221CFE0;  // Asura.Matchmaking.BeginAutomatch
+    what = "BeginAutomatch";
+  } else if (action == 3) {
+    addr = 0x8221D010;  // Asura.Matchmaking.CancelAutomatch
+    what = "CancelAutomatch";
+  } else {
+    return;
+  }
+  auto fn = REX_RUNTIME()->FindFunction(addr);
+  if (!fn) {
+    REXLOG_WARN("ONLINE UI: guest function {:#x} ({}) not found", addr, what);
+    return;
+  }
+  REXLOG_INFO("ONLINE UI: running guest action {} ({:#x})", what, addr);
+  rex::ppc::Call<void>(ctx, base, **fn, 0u);
+}
+
+void QuitGameThunk(PPCContext& ctx, u8* base) {
+  (void)ctx;
+  (void)base;
+  REXLOG_INFO("ONLINE UI: Quit Game selected - shutting down");
+  rex::app::RequestShutdown(0);
+}
+
+void RegisterQuitCallback(PPCContext& ctx) {
+  static u32 name_guest = 0;
+  static u32 fnptr_guest = 0;
+  static u32 thunk_guest = 0;
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  if (!base) return;
+  if (name_guest == 0) {
+    const char* kQuitCallback = "PdcProtour.MainMenu.OnQuitGamePressedX";
+    const size_t chars = std::strlen(kQuitCallback) + 1;
+    const u32 name_size = static_cast<u32>((chars * 2 + 15) & ~15u);
+    auto& heap = REX_RUNTIME()->GetGuestHeap();
+    const u32 nm = heap.SystemHeapAlloc(name_size, 0x10, 0);
+    const u32 fn = heap.SystemHeapAlloc(0x10, 0x10, 0);
+    if (nm == 0 || fn == 0) {
+      REXLOG_WARN("ONLINE UI: could not allocate guest memory for quit callback");
+      return;
+    }
+    for (size_t i = 0; i < chars; ++i) {
+      base[nm + i * 2 + 0] = 0;
+      base[nm + i * 2 + 1] = static_cast<u8>(kQuitCallback[i]);
+    }
+    auto thunk = REX_RUNTIME()->AllocateThunk(
+        reinterpret_cast<::PPCFunc*>(&QuitGameThunk));
+    if (!thunk) {
+      REXLOG_WARN("ONLINE UI: could not allocate guest thunk for quit callback");
+      return;
+    }
+    thunk_guest = *thunk;
+    WriteBe32(base, fn, thunk_guest);
+    name_guest = nm;
+    fnptr_guest = fn;
+    REXLOG_INFO("ONLINE UI: registered {} (name {:#x}, fn {:#x}, thunk {:#x})", kQuitCallback,
+                name_guest, fnptr_guest, thunk_guest);
+  }
+  auto reg = REX_RUNTIME()->FindFunction(0x821FC3E0);
+  if (!reg) {
+    REXLOG_WARN("ONLINE UI: callback registrar 0x821FC3E0 not found");
+    return;
+  }
+  rex::ppc::Call<void>(ctx, base, **reg, name_guest, 0u, fnptr_guest, 0u);
+}
+
+}  // namespace
+
+// Make the online menu's "Party Games and Tournaments" row active and clickable, and use
+// the same row in private-match pages to open the in-game hub.
+REX_DETOUR(sub_822BE7A0, u32, (PPCContext& ctx)) {
+  if (!ExperimentEnabled() || !ServerMode()) {
+    return original(ctx);
+  }
+  PumpOnlineUiAction(ctx);
+  u8* base = REX_RUNTIME()->GetMembase().GetBase();
+  constexpr u32 kPlayerInPartyAddr = 0x82855ADF;
+  if (base) {
+    const u8 prev = base[kPlayerInPartyAddr];
+    base[kPlayerInPartyAddr] = 1;
+    const u32 ret = original(ctx);
+    base[kPlayerInPartyAddr] = prev;
+    return ret;
+  }
+  return original(ctx);
+}
+
+REX_DETOUR(sub_822145D8, u32, (PPCContext& ctx)) {
+  if (ExperimentEnabled() && ServerMode()) {
+    PumpOnlineUiAction(ctx);
+  }
+  return original(ctx);
+}
+
+REX_DETOUR(sub_822BE8A8, void, (PPCContext& ctx)) {
+  if (ExperimentEnabled() && ServerMode()) {
+    REXLOG_INFO("ONLINE UI: opening party/tournament hub from online menu");
+    pdcui::OpenHub(0);
+    ctx.r3.u64 = 1;
+    return;
+  }
+  original(ctx);
+}
+
+REX_DETOUR(sub_82365C00, void, (PPCContext& ctx)) {
+  original(ctx);
+  RegisterQuitCallback(ctx);
+}
+
+namespace pdcui {
+
+bool ServerReady() {
+  return ExperimentEnabled() && ServerMode();
+}
+
+std::string PlayerName() {
+  return ::PlayerName();
+}
+
+bool ServerRequest(const char* cmd, const std::string& extra_json, std::string& out,
+                   int timeout_ms) {
+  std::string resp;
+  if (!::ServerRequest(cmd, extra_json, resp, timeout_ms)) {
+    return false;
+  }
+  out = std::move(resp);
+  return true;
+}
+
+void RequestHostMatch(int mode, int sets, int legs) {
+  EnsureOnlineOverridesInit();
+  g_online_ovr_mode.store(mode >= 0 && mode <= 18 ? mode : -1);
+  g_online_ovr_sets.store(sets > 0 && sets <= 99 ? sets : -1);
+  g_online_ovr_legs.store(legs > 0 && legs <= 99 ? legs : -1);
+  REXLOG_INFO("ONLINE UI: host match requested (mode={}, sets={}, legs={})", mode, sets, legs);
+  g_ui_pending_action.store(1, std::memory_order_release);
+}
+
+void RequestQuickMatch() {
+  EnsureOnlineOverridesInit();
+  g_online_ovr_mode.store(-1);
+  g_online_ovr_sets.store(-1);
+  g_online_ovr_legs.store(-1);
+  REXLOG_INFO("ONLINE UI: quick match requested");
+  g_ui_pending_action.store(2, std::memory_order_release);
+}
+
+void RequestCancelQuickMatch() {
+  REXLOG_INFO("ONLINE UI: cancel quick match requested");
+  g_ui_pending_action.store(3, std::memory_order_release);
+}
+
+}  // namespace pdcui
