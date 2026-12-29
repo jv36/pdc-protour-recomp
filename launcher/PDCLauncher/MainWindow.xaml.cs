@@ -134,6 +134,7 @@ public partial class MainWindow : Window
         ServerRow.Visibility = Visibility.Visible;
         if (_gameDataPath == null || _editingGameFiles)
         {
+            Height = 500;
             SetupPanel.Visibility = Visibility.Visible;
             SetupBackButton.Visibility = _gameDataPath != null ? Visibility.Visible : Visibility.Collapsed;
             GameFilesButton.Visibility = Visibility.Collapsed;
@@ -144,12 +145,13 @@ public partial class MainWindow : Window
         if (_account != null)
         {
             NameText.Text = _account.Name;
-            RecordText.Text = _account.FullRecord;
+            Height = 480;
             AccountPanel.Visibility = Visibility.Visible;
             GameFilesButton.Content = "Install location…";
         }
         else
         {
+            Height = 500;
             LoginPanel.Visibility = Visibility.Visible;
             GameFilesButton.Content = "Game files…";
         }

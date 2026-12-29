@@ -116,10 +116,7 @@
                 <StackPanel x:Name="AccountPanel" Visibility="Collapsed">
                     <TextBlock Text="Signed in as" FontSize="16" Foreground="{StaticResource Ink}"/>
                     <TextBlock x:Name="NameText" FontSize="36" FontWeight="Bold" Foreground="{StaticResource Ink}"
-                               Margin="0,0,0,2"/>
-                    <TextBlock x:Name="RecordText" FontSize="14" Foreground="{StaticResource Ink}" Margin="0,0,0,10"/>
-                    <TextBlock FontSize="12" Foreground="#4A4A4A" TextWrapping="Wrap" Margin="0,0,0,14"
-                               Text="Party games, custom rules, online tournaments and leaderboards are available in game: choose Online Play, then Party Games and Tournaments."/>
+                               Margin="0,0,0,18"/>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
